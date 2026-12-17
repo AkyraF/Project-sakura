@@ -697,8 +697,17 @@ void TrackContentWidget::paintGL()
 	// Don't draw background on Pattern Editor
 	if (m_trackView->trackContainerView() != getGUI()->patternEditor()->m_editor)
 	{
-		p.drawTiledPixmap(rect(), m_background, QPoint(
-				tcv->currentPosition().getTicks() * ppb / TimePos::ticksPerBar() + m_scrollFracPx, 0));
+		// Phase in double: ticks*ppb in int overflows at max zoom on
+		// long songs, making the background jump against the clips.
+		double phase = std::fmod(
+			tcv->currentPosition().getTicks() * (ppb / (double)TimePos::ticksPerBar())
+				+ m_scrollFracPx,
+			std::max(1, m_background.width()));
+		if (phase < 0)
+		{
+			phase += m_background.width();
+		}
+		p.drawTiledPixmap(rect(), m_background, QPoint(static_cast<int>(phase), 0));
 	}
 }
 

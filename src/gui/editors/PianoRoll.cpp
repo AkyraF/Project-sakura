@@ -5729,13 +5729,17 @@ void PianoRoll::paintGL()
 		//the bars which disappears at the left side by scrolling
 		int leftBars = m_currentPosition * zoomFactor / TimePos::ticksPerBar();
 		//iterates the visible bars and draw the shading on uneven bars
+		// The painter is translated by the sub-tick scroll offset for
+		// the note content; compensate here so the shading stays glued
+		// to the bar lines instead of oscillating against the notes.
+		const int smoothPxShade = Engine::getSong()->isPlaying() ? m_smoothScrollPx : 0;
 		for (int x = m_whiteKeyWidth, barCount = leftBars;
-			x < width() + m_currentPosition * zoomFactor / timeSignature;
+			x < width() + m_currentPosition * zoomFactor / timeSignature + m_ppb + std::abs(smoothPxShade);
 			x += m_ppb, ++barCount)
 		{
 			if ((barCount + leftBars) % 2 != 0)
 			{
-				p.fillRect(x - m_currentPosition * zoomFactor / timeSignature,
+				p.fillRect(x - m_currentPosition * zoomFactor / timeSignature - smoothPxShade,
 					PR_TOP_MARGIN,
 					m_ppb,
 					height() - (PR_BOTTOM_MARGIN + PR_TOP_MARGIN),

@@ -165,7 +165,9 @@ void TimeLineWidget::paintGL()
 	QColor const & barNumberColor = getBarNumberColor();
 
 	bar_t barNumber = m_begin.getBar();
-	int const x = m_xOffset - ((static_cast<int>(m_begin * m_ppb) / TimePos::ticksPerBar()) % static_cast<int>(m_ppb));
+	// Double math: m_begin*m_ppb in ticks overflows int at max zoom.
+	int const x = m_xOffset - static_cast<int>(std::fmod(
+		m_begin.getTicks() * (m_ppb / (double)TimePos::ticksPerBar()), (double)std::max(1.0f, m_ppb)));
 
 	// Double the interval between bar numbers until they are far enough apart
 	int barLabelInterval = 1;
