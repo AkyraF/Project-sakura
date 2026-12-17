@@ -115,9 +115,18 @@ inline double extrapolatedTickPosition(const Timeline& timeline, bool playing,
 	{
 		predictedTicks += dtSeconds * sampleRate / framesPerTick;
 	}
-	if (std::fabs(predictedTicks - exact) > 2.0)
+	// Continuous-clock correction (UtauV/OpenUtau style): slew the
+	// prediction toward the authoritative position proportionally
+	// instead of snapping, so device-clock drift never produces a
+	// visible playhead jump. Hard-resync only on seeks/loops.
+	const double errTicks = exact - predictedTicks;
+	if (std::fabs(errTicks) > 480.0)
 	{
 		predictedTicks = exact;
+	}
+	else
+	{
+		predictedTicks += errTicks * std::min(1.0, dtSeconds * 8.0);
 	}
 	return predictedTicks;
 }

@@ -351,6 +351,8 @@ PianoRoll::PianoRoll() :
 	m_whiteKeyWidth(WHITE_KEY_WIDTH),
 	m_blackKeyWidth(BLACK_KEY_WIDTH)
 {
+	// Full-canvas redraw each paintGL: preserve FBO between frames.
+	setUpdateBehavior( QOpenGLWidget::PartialUpdate );
 	// gui names of edit modes
 	m_nemStr.push_back( tr( "Note Velocity" ) );
 	m_nemStr.push_back( tr( "Note Panning" ) );

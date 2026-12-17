@@ -101,6 +101,8 @@ AutomationEditor::AutomationEditor() :
 	m_ghostNoteColor(0, 0, 0),
 	m_outOfBoundsShade(0, 0, 0, 128)
 {
+	// Full-canvas redraw each paintGL: preserve FBO between frames.
+	setUpdateBehavior( QOpenGLWidget::PartialUpdate );
 	connect( this, SIGNAL(currentClipChanged()),
 				this, SLOT(updateAfterClipChange()),
 				Qt::QueuedConnection );

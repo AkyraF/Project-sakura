@@ -26,7 +26,6 @@
 #define LMMS_GUI_OSCILLOSCOPE_H
 
 #include <QWidget>
-#include <QOpenGLWidget>
 #include <QPixmap>
 
 #include "LmmsTypes.h"
@@ -42,7 +41,7 @@ namespace lmms::gui
 {
 
 
-class Oscilloscope : public QOpenGLWidget
+class Oscilloscope : public QWidget
 {
 	Q_OBJECT
 public:
@@ -70,7 +69,7 @@ public:
 
 
 protected:
-	void paintGL() override;
+	void paintEvent( QPaintEvent * _pe ) override;
 	void mousePressEvent( QMouseEvent * _me ) override;
 
 
