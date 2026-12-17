@@ -260,12 +260,6 @@ private:
 	bool m_isPlayheadVisible = true;
 
 	int m_scrollShiftPx = 0;
-	double m_predictedTicks = 0;
-	std::chrono::steady_clock::time_point m_lastPredictTime{};
-	bool m_predictInitialized = false;
-	double m_lastExactTick = -1;
-	std::chrono::steady_clock::time_point m_lastExactChange{};
-	bool m_timelineAdvancing = false;
 
 	TextFloat* m_hint = nullptr;
 	int m_initalXSelect;

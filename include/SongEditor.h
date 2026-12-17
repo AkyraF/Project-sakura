@@ -76,6 +76,7 @@ public:
 	QString getSnapSizeString() const;
 
 	TimeLineWidget* timeLine() const { return m_timeLine; }
+	int m_scrollFracPx = 0; // sub-tick continuous-scroll fraction (px)
 	PositionLine* positionLine() const { return m_positionLine; }
 
 public slots:
@@ -139,12 +140,6 @@ private:
 
 	TimeLineWidget* m_timeLine;
 	PositionLine* m_positionLine;
-	double m_predictedTicks = 0;
-	std::chrono::steady_clock::time_point m_lastPredictTime{};
-	bool m_predictInitialized = false;
-	double m_lastExactTick = -1;
-	std::chrono::steady_clock::time_point m_lastExactChange{};
-	bool m_timelineAdvancing = false;
 	bool m_zoomDirty = false; // zoom application coalesced to vsync tick
 	int m_pendingZoomPpb = 0;
 

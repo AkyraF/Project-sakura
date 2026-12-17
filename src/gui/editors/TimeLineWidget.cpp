@@ -214,9 +214,7 @@ void TimeLineWidget::paintGL()
 
 	// Only draw the position marker if the position line is in view
 	const double tickFloat = extrapolatedTickPosition(*m_timeline,
-		Engine::getSong()->isPlaying(), m_predictedTicks, m_lastPredictTime,
-		m_predictInitialized, m_lastExactTick, m_lastExactChange,
-		m_timelineAdvancing);
+		Engine::getSong()->isPlaying());
 	const int markerPosX = markerXf(tickFloat) + m_scrollShiftPx;
 	if (m_isPlayheadVisible && markerPosX >= m_xOffset && markerPosX < width() - marker.width() / 2)
 	{
