@@ -274,17 +274,12 @@ void TrackContentWidget::setScrollFracPx(int px)
 	{
 		return;
 	}
-	// Shift clip widgets with the sub-tick fraction immediately so
-	// clips glide with the painted background every frame instead
-	// of jumping only on whole-tick scroll steps. (All clips move:
-	// skipping off-screen ones bunched them at the edges.)
-	setUpdatesEnabled(false);
-	for (ClipView * clipView : m_clipViews)
-	{
-		clipView->move(clipView->x() - delta, clipView->y());
-	}
-	setUpdatesEnabled(true);
-	update();
+	// Continuous scroll uses the existing tick-stepped mechanics:
+	// clips are positioned absolutely by changePosition() on
+	// whole-tick steps (the frac only phases the background tile
+	// is NOT applied either; see paintGL). Per-frame widget moves
+	// caused repaint storms, so frac moves are disabled.
+	Q_UNUSED(delta);
 }
 
 
@@ -331,7 +326,7 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 	{
 		Clip* clip = clipView->getClip();
 
-		const auto xPos = static_cast<int>((clip->startPosition() - begin) * ppb / TimePos::ticksPerBar()) - m_scrollFracPx;
+		const auto xPos = static_cast<int>((clip->startPosition() - begin) * ppb / TimePos::ticksPerBar());
 		clipView->move(xPos, clipView->y());
 		if (!clipView->isVisible())
 		{
@@ -686,8 +681,7 @@ void TrackContentWidget::paintGL()
 		// Phase in double: ticks*ppb in int overflows at max zoom on
 		// long songs, making the background jump against the clips.
 		double phase = std::fmod(
-			tcv->currentPosition().getTicks() * (ppb / (double)TimePos::ticksPerBar())
-				+ m_scrollFracPx,
+			tcv->currentPosition().getTicks() * (ppb / (double)TimePos::ticksPerBar()),
 			std::max(1, m_background.width()));
 		if (phase < 0)
 		{

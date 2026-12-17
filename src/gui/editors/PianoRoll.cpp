@@ -5447,10 +5447,9 @@ void PianoRoll::paintGL()
 	// tick-coordinate drawing by the fractional pixel remainder so
 	// content glides instead of stepping whole ticks. The playhead
 	// line is a child widget and already uses the float position.
-	if (Engine::getSong()->isPlaying() && m_smoothScrollPx != 0)
-	{
-		p.translate(m_smoothScrollPx, 0);
-	}
+	// No paint translate: continuous scroll uses the existing
+	// tick-stepped mechanics (scrollbar position), smoothed by
+	// the playhead clock only for line/arrow placement.
 
 	// set font-size to 80% of key line height
 	QFont f = p.font();
@@ -5729,17 +5728,13 @@ void PianoRoll::paintGL()
 		//the bars which disappears at the left side by scrolling
 		int leftBars = m_currentPosition * zoomFactor / TimePos::ticksPerBar();
 		//iterates the visible bars and draw the shading on uneven bars
-		// The painter is translated by the sub-tick scroll offset for
-		// the note content; compensate here so the shading stays glued
-		// to the bar lines instead of oscillating against the notes.
-		const int smoothPxShade = Engine::getSong()->isPlaying() ? m_smoothScrollPx : 0;
 		for (int x = m_whiteKeyWidth, barCount = leftBars;
-			x < width() + m_currentPosition * zoomFactor / timeSignature + m_ppb + std::abs(smoothPxShade);
+			x < width() + m_currentPosition * zoomFactor / timeSignature;
 			x += m_ppb, ++barCount)
 		{
 			if ((barCount + leftBars) % 2 != 0)
 			{
-				p.fillRect(x - m_currentPosition * zoomFactor / timeSignature - smoothPxShade,
+				p.fillRect(x - m_currentPosition * zoomFactor / timeSignature,
 					PR_TOP_MARGIN,
 					m_ppb,
 					height() - (PR_BOTTOM_MARGIN + PR_TOP_MARGIN),
@@ -7722,7 +7717,7 @@ void PianoRoll::autoScroll( const TimePos & t )
 	{
 		m_smoothScrollPx = 0;
 	}
-	m_timeLine->setScrollShiftPx(m_smoothScrollPx);
+	m_timeLine->setScrollShiftPx(0);
 	m_scrollBack = false;
 }
 
@@ -7756,8 +7751,7 @@ void PianoRoll::updatePositionLinePos()
 		m_predictInitialized, m_lastExactTick, m_lastExactChange,
 		m_timelineAdvancing);
 	const int pos = (int)std::lround((tickFloat - m_currentPosition.getTicks()) *
-			m_ppb / TimePos::ticksPerBar()) +
-		(Engine::getSong()->isPlaying() ? m_smoothScrollPx : 0);
+			m_ppb / TimePos::ticksPerBar());
 	// Ruler arrow follows this line's tip exactly.
 	m_timeLine->setExternalMarkerX(pos + m_whiteKeyWidth);
 	// if pos is within visible range, show it
