@@ -1318,7 +1318,25 @@ void AutomationEditor::paintGL()
 	// Don't bother doing/rendering anything if there is no automation points
 	if (time_map.size() > 0)
 	{
+		// Start near the visible range instead of scanning every
+		// point from the clip start on each frame (dense automation
+		// at high zoom). Keep the segment crossing the left edge.
 		timeMap::iterator it = time_map.begin();
+		{
+			const int marginTicks = static_cast<int>(
+				width() * TimePos::ticksPerBar() / std::max(1.0, static_cast<double>(m_ppb)))
+				+ TimePos::ticksPerBar();
+			const int firstTick = m_currentPosition.getTicks() - marginTicks;
+			const auto lb = time_map.lowerBound(firstTick);
+			if (lb != time_map.end() && lb != time_map.begin())
+			{
+				it = std::prev(lb);
+			}
+			else if (lb == time_map.end() && !time_map.isEmpty())
+			{
+				it = std::prev(time_map.end());
+			}
+		}
 		while (std::next(it) != time_map.end())
 		{
 			// skip this section if it occurs completely before the

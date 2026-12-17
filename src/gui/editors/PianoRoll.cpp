@@ -5461,9 +5461,8 @@ void PianoRoll::paintGL()
 	QRect const boundingRect = fontMetrics.boundingRect(QString("G-1")) + QMargins(0, 0, 1, 0);
 
 	auto xCoordOfTick = [this](int tick) {
-		return m_whiteKeyWidth + (
-			(tick - m_currentPosition) * m_ppb / TimePos::ticksPerBar()
-		);
+		return m_whiteKeyWidth + (int)std::lround(
+			(tick - m_currentPosition.getTicks()) * (double)m_ppb / TimePos::ticksPerBar());
 	};
 
 	// Order of drawing
@@ -5551,6 +5550,11 @@ void PianoRoll::paintGL()
 		}
 
 		// draw horizontal grid lines and piano notes
+		// Piano keys and horizontal lines are fixed chrome: draw them
+		// without the continuous-scroll content translate, otherwise
+		// the keyboard shakes by up to half a tick at high zoom.
+		p.save();
+		p.setTransform(QTransform());
 		p.setClipRect(0, keyAreaTop(), width(), keyAreaBottom() - keyAreaTop());
 		// the first grid line from the top Y position
 		int grid_line_y = keyAreaTop() + m_keyLineHeight - 1;
@@ -5711,6 +5715,8 @@ void PianoRoll::paintGL()
 				--key;
 			}
 		}
+
+		p.restore();
 
 		// don't draw over keys
 		p.setClipRect(m_whiteKeyWidth, keyAreaTop(), width(), noteEditBottom() - keyAreaTop());
@@ -5909,8 +5915,7 @@ void PianoRoll::paintGL()
 				int pos_ticks = note->pos();
 
 				int note_width = len_ticks * m_ppb / TimePos::ticksPerBar();
-				const int x = ( pos_ticks - m_currentPosition ) *
-						m_ppb / TimePos::ticksPerBar();
+				const int x = (int)std::lround((pos_ticks - m_currentPosition.getTicks()) * (double)m_ppb / TimePos::ticksPerBar());
 				// skip this note if not in visible area at all
 				if (!(x + note_width >= 0 && x <= width() - m_whiteKeyWidth))
 				{
@@ -6093,8 +6098,7 @@ void PianoRoll::paintGL()
 				? note->detuning()->automationClip()->getTimeMap().lastKey() * m_ppb / TimePos::ticksPerBar()
 				: note_width;
 
-			const int x = ( pos_ticks - m_currentPosition ) *
-					m_ppb / TimePos::ticksPerBar();
+			const int x = (int)std::lround((pos_ticks - m_currentPosition.getTicks()) * (double)m_ppb / TimePos::ticksPerBar());
 			// Skip this note if not in visible area at all
 			// But still draw the note if the detuning curve extends past the end of it.
 			if (!(x + std::max(note_width, detuningLength) >= 0 && x <= width() - m_whiteKeyWidth))
@@ -6278,8 +6282,7 @@ void PianoRoll::paintGL()
 			int pos_ticks = note->pos();
 
 			int note_width = len_ticks * m_ppb / TimePos::ticksPerBar();
-			const int x = ( pos_ticks - m_currentPosition ) *
-					m_ppb / TimePos::ticksPerBar();
+			const int x = (int)std::lround((pos_ticks - m_currentPosition.getTicks()) * (double)m_ppb / TimePos::ticksPerBar());
 			// skip this note if not in visible area at all
 			if (!(x + note_width >= 0 && x <= width() - m_whiteKeyWidth))
 			{
@@ -7749,7 +7752,8 @@ void PianoRoll::updatePositionLinePos()
 		m_predictInitialized, m_lastExactTick, m_lastExactChange,
 		m_timelineAdvancing);
 	const int pos = (int)std::lround((tickFloat - m_currentPosition.getTicks()) *
-			m_ppb / TimePos::ticksPerBar());
+			m_ppb / TimePos::ticksPerBar()) +
+		(Engine::getSong()->isPlaying() ? m_smoothScrollPx : 0);
 	// Ruler arrow follows this line's tip exactly.
 	m_timeLine->setExternalMarkerX(pos + m_whiteKeyWidth);
 	// if pos is within visible range, show it

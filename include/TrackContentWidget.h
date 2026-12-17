@@ -186,6 +186,8 @@ private:
 
 	int m_scrollFracPx = 0;
 
+	int m_lastShownPattern = -1; // pattern-editor visibility cache
+
 	// Background tile cache signature: rebuild only when the
 	// tile inputs change (never on scroll-position changes).
 	int m_bgCachePpb = -1;

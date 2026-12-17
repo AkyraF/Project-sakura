@@ -76,6 +76,7 @@ public:
 	QString getSnapSizeString() const;
 
 	TimeLineWidget* timeLine() const { return m_timeLine; }
+	int m_scrollFracPx = 0; // sub-tick continuous-scroll fraction (px)
 	PositionLine* positionLine() const { return m_positionLine; }
 
 public slots:

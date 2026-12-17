@@ -210,6 +210,7 @@ void TrackContentWidget::addClipView( ClipView * clipv )
 	Clip * clip = clipv->getClip();
 
 	m_clipViews.push_back( clipv );
+	m_lastShownPattern = -1; // force visibility refresh
 
 	clip->saveJournallingState( false );
 	changePosition();
@@ -302,6 +303,13 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 	if (m_trackView->trackContainerView() == getGUI()->patternEditor()->m_editor)
 	{
 		const int curPattern = Engine::patternStore()->currentPattern();
+		// Visibility depends only on the current pattern: skip the
+		// move/raise/show/hide churn when it hasn't changed.
+		if (curPattern == m_lastShownPattern)
+		{
+			return;
+		}
+		m_lastShownPattern = curPattern;
 		setUpdatesEnabled( false );
 
 		// first show clip for current pattern...

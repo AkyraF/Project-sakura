@@ -849,6 +849,7 @@ void SongEditor::updatePosition()
 
 void SongEditor::setContinuousScrollFracPx(int px)
 {
+	m_scrollFracPx = px;
 	for (auto* tv : trackViews())
 	{
 		tv->getTrackContentWidget()->setScrollFracPx(px);
@@ -868,7 +869,9 @@ void SongEditor::updatePositionLine()
 	const double tickFloat = extrapolatedTickPosition(*m_timeLine->timeline(),
 		m_song->isPlaying(), m_predictedTicks, m_lastPredictTime, m_predictInitialized,
 		m_lastExactTick, m_lastExactChange, m_timelineAdvancing);
-	const int x = m_timeLine->markerXf(tickFloat);
+	// Ride the sub-tick shift with the clips so the line stays
+	// fixed on screen while content glides under it.
+	const int x = m_timeLine->markerXf(tickFloat) - m_scrollFracPx;
 	// Ruler arrow follows this line exactly.
 	m_timeLine->setExternalMarkerX(x);
 	if( x >= trackOpWidth + widgetWidth -1 )
