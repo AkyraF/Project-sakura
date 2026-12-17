@@ -7715,6 +7715,7 @@ void PianoRoll::autoScroll( const TimePos & t )
 	{
 		m_smoothScrollPx = 0;
 	}
+	m_timeLine->setScrollShiftPx(m_smoothScrollPx);
 	m_scrollBack = false;
 }
 

@@ -26,6 +26,7 @@
 #define LMMS_GUI_OSCILLOSCOPE_H
 
 #include <QWidget>
+#include <chrono>
 #include <QPixmap>
 
 #include "LmmsTypes.h"
@@ -84,6 +85,8 @@ private:
 	QPointF * m_points;
 
 	SampleFrame* m_buffer;
+	SampleFrame* m_prevBuffer = nullptr;
+	std::chrono::steady_clock::time_point m_lastBufferTime{};
 	bool m_active;
 
 	QColor m_leftChannelColor;

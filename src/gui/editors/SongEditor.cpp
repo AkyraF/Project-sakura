@@ -853,6 +853,9 @@ void SongEditor::setContinuousScrollFracPx(int px)
 	{
 		tv->getTrackContentWidget()->setScrollFracPx(px);
 	}
+	// Ruler bars/loop/marker glide with the same sub-tick fraction
+	// (content shift is -frac in clip coordinates).
+	m_timeLine->setScrollShiftPx(-px);
 }
 
 

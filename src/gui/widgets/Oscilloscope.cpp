@@ -54,8 +54,10 @@ Oscilloscope::Oscilloscope( QWidget * _p ) :
 
 	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
 	m_buffer = new SampleFrame[frames];
+	m_prevBuffer = new SampleFrame[frames];
 
 	zeroSampleFrames(m_buffer, frames);
+	zeroSampleFrames(m_prevBuffer, frames);
 
 
 	setToolTip(tr("Oscilloscope"));
@@ -67,6 +69,7 @@ Oscilloscope::Oscilloscope( QWidget * _p ) :
 Oscilloscope::~Oscilloscope()
 {
 	delete[] m_buffer;
+	delete[] m_prevBuffer;
 	delete[] m_points;
 }
 
@@ -78,7 +81,10 @@ void Oscilloscope::updateAudioBuffer(const SampleFrame* buffer)
 	if( !Engine::getSong()->isExporting() )
 	{
 		const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
+		// Keep previous period for crossfaded (continuous) display
+		memcpy(m_prevBuffer, m_buffer, sizeof(SampleFrame) * frames);
 		memcpy(m_buffer, buffer, sizeof(SampleFrame) * frames);
+		m_lastBufferTime = std::chrono::steady_clock::now();
 	}
 }
 
@@ -180,6 +186,14 @@ void Oscilloscope::paintEvent( QPaintEvent * )
 		int x_base = 2;
 		const qreal y_base = height() / 2 - 0.5;
 
+		// Crossfade factor: progresses over one audio period so the
+		// waveform morphs continuously instead of jumping per period.
+		const double periodMs = audioEngine->outputSampleRate() > 0
+			? frames * 1000.0 / audioEngine->outputSampleRate() : 12.0;
+		const double elapsedMs = std::chrono::duration<double, std::milli>(
+			std::chrono::steady_clock::now() - m_lastBufferTime).count();
+		const double blend = m_prevBuffer ? std::clamp(elapsedMs / std::max(periodMs, 1.0), 0.0, 1.0) : 1.0;
+
 		qreal const width = 0.7;
 		for( ch_cnt_t ch = 0; ch < DEFAULT_CHANNELS; ++ch )
 		{
@@ -190,7 +204,10 @@ void Oscilloscope::paintEvent( QPaintEvent * )
 
 			for (auto frame = std::size_t{0}; frame < frames; ++frame)
 			{
-				sample_t const clippedSample = AudioEngine::clip(m_buffer[frame][ch]);
+				const float curS = m_buffer[frame][ch];
+				const float prevS = m_prevBuffer ? m_prevBuffer[frame][ch] : curS;
+				sample_t const clippedSample = AudioEngine::clip(
+					static_cast<sample_t>(prevS + (curS - prevS) * blend));
 				m_points[frame] = QPointF(
 					x_base + static_cast<qreal>(frame) * xd,
 					y_base + ( static_cast<qreal>(clippedSample) * half_h ) );

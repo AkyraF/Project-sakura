@@ -143,8 +143,8 @@ void TimeLineWidget::paintGL()
 	// Variables for the loop rectangle
 	int const loopRectMargin = getLoopRectangleVerticalPadding();
 	int const loopRectHeight = this->height() - 2 * loopRectMargin;
-	int const loopStart = markerX(m_timeline->loopBegin());
-	int const loopEndR = markerX(m_timeline->loopEnd());
+	int const loopStart = markerX(m_timeline->loopBegin()) + m_scrollShiftPx;
+	int const loopEndR = markerX(m_timeline->loopEnd()) + m_scrollShiftPx;
 	int const loopRectWidth = loopEndR - loopStart;
 
 	bool const loopPointsActive = m_timeline->loopEnabled();
@@ -176,7 +176,7 @@ void TimeLineWidget::paintGL()
 		++barNumber;
 		if ((barNumber - 1) % barLabelInterval == 0)
 		{
-			const int cx = x + qRound( i * m_ppb );
+			const int cx = x + qRound( i * m_ppb ) + m_scrollShiftPx;
 			p.setPen( barLineColor );
 			p.drawLine( cx, 5, cx, height() - 6 );
 
@@ -217,7 +217,7 @@ void TimeLineWidget::paintGL()
 		Engine::getSong()->isPlaying(), m_predictedTicks, m_lastPredictTime,
 		m_predictInitialized, m_lastExactTick, m_lastExactChange,
 		m_timelineAdvancing);
-	const int markerPosX = markerXf(tickFloat);
+	const int markerPosX = markerXf(tickFloat) + m_scrollShiftPx;
 	if (m_isPlayheadVisible && markerPosX >= m_xOffset && markerPosX < width() - marker.width() / 2)
 	{
 		// Let the position marker extrude to the left

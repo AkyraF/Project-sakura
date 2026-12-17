@@ -148,6 +148,18 @@ public:
 
 	void setXOffset(const int x);
 
+	// Sub-tick content shift in px (continuous-scroll glide):
+	// ruler bars/loop/marker are drawn offset by this so they move
+	// continuously instead of jumping on whole-tick scroll steps.
+	void setScrollShiftPx(int px)
+	{
+		if (px != m_scrollShiftPx)
+		{
+			m_scrollShiftPx = px;
+			update();
+		}
+	}
+
 	void addToolButtons(QToolBar* _tool_bar );
 
 	inline int markerX( const TimePos & _t ) const
@@ -247,6 +259,7 @@ private:
 	bool m_isRecording = false;
 	bool m_isPlayheadVisible = true;
 
+	int m_scrollShiftPx = 0;
 	double m_predictedTicks = 0;
 	std::chrono::steady_clock::time_point m_lastPredictTime{};
 	bool m_predictInitialized = false;
