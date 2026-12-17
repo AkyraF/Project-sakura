@@ -23,7 +23,9 @@ in place.
 
 ### Phenomizer Engine V (VOCALOID4)
 - Loads installed VOCALOID4 libraries (`.ddb`/`.ddi`) natively, in place —
-  nothing is unpacked or copied; multi-style banks appear as voice colors
+  nothing is unpacked or copied; multi-style banks appear as voice colors.
+  VOCALOID3 libraries installed under the same VoiceDB layout are supported
+  through this same VOCALOID4 (.ddb) support
 - Dedicated articulation phonemizer (X-SAMPA) with VCV-style timing and
   note-to-note portamento (smooth/legacy toggle)
 - `.vsqx` / `.vpr` import (binary `.vsq` not supported), including
