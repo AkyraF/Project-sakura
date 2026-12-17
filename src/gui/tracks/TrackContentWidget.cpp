@@ -276,21 +276,12 @@ void TrackContentWidget::setScrollFracPx(int px)
 	}
 	// Shift clip widgets with the sub-tick fraction immediately so
 	// clips glide with the painted background every frame instead
-	// of jumping only on whole-tick scroll steps.
-	const TrackContainerView * tcv = m_trackView->trackContainerView();
-	const int margin = std::max(128, static_cast<int>(tcv->pixelsPerBar())) + 256;
+	// of jumping only on whole-tick scroll steps. (All clips move:
+	// skipping off-screen ones bunched them at the edges.)
 	setUpdatesEnabled(false);
 	for (ClipView * clipView : m_clipViews)
 	{
-		const int newX = clipView->x() - delta;
-		// Off-screen clips are repositioned by changePosition()
-		// before they enter the margin; skipping their moves here
-		// avoids per-frame widget churn on every track.
-		if (newX + clipView->width() < -margin || newX > width() + margin)
-		{
-			continue;
-		}
-		clipView->move(newX, clipView->y());
+		clipView->move(clipView->x() - delta, clipView->y());
 	}
 	setUpdatesEnabled(true);
 	update();
@@ -341,12 +332,7 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 		Clip* clip = clipView->getClip();
 
 		const auto xPos = static_cast<int>((clip->startPosition() - begin) * ppb / TimePos::ticksPerBar()) - m_scrollFracPx;
-		const int margin = std::max(256, static_cast<int>(ppb)) + 256;
-		const bool nearView = xPos + clipView->width() >= -margin && xPos <= width() + margin;
-		if (nearView && clipView->x() != xPos)
-		{
-			clipView->move(xPos, clipView->y());
-		}
+		clipView->move(xPos, clipView->y());
 		if (!clipView->isVisible())
 		{
 			clipView->show();
