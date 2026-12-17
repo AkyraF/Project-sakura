@@ -119,8 +119,45 @@ void TrackContentWidget::updateBackground()
 		fineGridResolution *= scaleFactor;
 	}
 
-	int w = ppb * BARS_PER_GROUP;
 	int h = height();
+
+	// Cache: the tile depends on ppb/snap/size/colors only, not on
+	// scroll position. During continuous auto-scroll this used to
+	// rebuild a ppb*8-wide pixmap per track on every tick (massive
+	// lag at high zoom). Skip when inputs are unchanged.
+	quint64 colorKey = 1469598103934665603ULL;
+	auto mixKey = [&colorKey](quint64 v) {
+		colorKey ^= v + 0x9e3779b97f4a7c15ULL + (colorKey << 6) + (colorKey >> 2);
+	};
+	mixKey( darkerColor().color().rgba() );
+	mixKey( lighterColor().color().rgba() );
+	mixKey( coarseGridColor().color().rgba() );
+	mixKey( fineGridColor().color().rgba() );
+	mixKey( horizontalColor().color().rgba() );
+	mixKey( embossColor().color().rgba() );
+	mixKey( static_cast<quint64>( coarseGridWidth() ) );
+	mixKey( static_cast<quint64>( fineGridWidth() ) );
+	mixKey( static_cast<quint64>( horizontalWidth() ) );
+	mixKey( static_cast<quint64>( embossWidth() ) );
+	mixKey( static_cast<quint64>( embossOffset() ) );
+	if ( !m_background.isNull() && ppb == m_bgCachePpb && snapSize == m_bgCacheSnap
+		&& h == m_bgCacheHeight && colorKey == m_bgCacheColors )
+	{
+		return;
+	}
+	m_bgCachePpb = ppb;
+	m_bgCacheSnap = snapSize;
+	m_bgCacheHeight = h;
+	m_bgCacheColors = colorKey;
+
+	// Cap tile width at extreme zoom (fewer bars per shade group;
+	// the tile still repeats seamlessly).
+	int groupBars = BARS_PER_GROUP;
+	while ( groupBars > 1 && ppb * groupBars * 2 > 4096 )
+	{
+		groupBars /= 2;
+	}
+	int w = ppb * groupBars;
 	m_background = QPixmap( w * 2, height() );
 	QPainter pmp( &m_background );
 

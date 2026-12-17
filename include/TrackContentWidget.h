@@ -185,6 +185,13 @@ private:
 	int m_embossOffset;
 
 	int m_scrollFracPx = 0;
+
+	// Background tile cache signature: rebuild only when the
+	// tile inputs change (never on scroll-position changes).
+	int m_bgCachePpb = -1;
+	float m_bgCacheSnap = -1.f;
+	int m_bgCacheHeight = -1;
+	quint64 m_bgCacheColors = 0;
 } ;
 
 
