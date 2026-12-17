@@ -7700,7 +7700,9 @@ void PianoRoll::autoScroll( const TimePos & t )
 		// step the scrollbar by whole ticks, and carry the sub-tick
 		// remainder as a pixel offset applied in paintEvent().
 		const double tickFloat = extrapolatedTickPosition(*m_timeLine->timeline(),
-			Engine::getSong()->isPlaying());
+			Engine::getSong()->isPlaying(), m_predictedTicks, m_lastPredictTime,
+			m_predictInitialized, m_lastExactTick, m_lastExactChange,
+			m_timelineAdvancing);
 		const double halfWindowTicks = static_cast<double>(w) * TimePos::ticksPerBar() / m_ppb / 2.0;
 		const double target = std::max(0.0, tickFloat - halfWindowTicks);
 		const int scrollTick = static_cast<int>(std::lround(target));
@@ -7743,13 +7745,13 @@ void PianoRoll::updatePositionLinePos()
 	// > width = outside viewport right
 	const auto* timeline = m_timeLine->timeline();
 	const double tickFloat = extrapolatedTickPosition(*timeline,
-		Engine::getSong()->isPlaying());
-	// Content is painted translated by m_smoothScrollPx during
-	// continuous-scroll playback; the line must ride the same
-	// shift or it drifts off the ruler arrow/notes.
+		Engine::getSong()->isPlaying(), m_predictedTicks, m_lastPredictTime,
+		m_predictInitialized, m_lastExactTick, m_lastExactChange,
+		m_timelineAdvancing);
 	const int pos = (int)std::lround((tickFloat - m_currentPosition.getTicks()) *
-			m_ppb / TimePos::ticksPerBar()) +
-		(Engine::getSong()->isPlaying() ? m_smoothScrollPx : 0);
+			m_ppb / TimePos::ticksPerBar());
+	// Ruler arrow follows this line's tip exactly.
+	m_timeLine->setExternalMarkerX(pos + m_whiteKeyWidth);
 	// if pos is within visible range, show it
 	if (hasValidMidiClip() && pos >= 0 && pos <= width() - m_whiteKeyWidth)
 	{

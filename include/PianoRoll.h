@@ -568,6 +568,12 @@ private:
 	bool m_mouseDownRight; //true if right click is being held down
 
 	TimeLineWidget * m_timeLine;
+	double m_predictedTicks = 0;
+	std::chrono::steady_clock::time_point m_lastPredictTime{};
+	bool m_predictInitialized = false;
+	double m_lastExactTick = -1;
+	std::chrono::steady_clock::time_point m_lastExactChange{};
+	bool m_timelineAdvancing = false;
 	int m_smoothScrollPx = 0; // sub-tick continuous-scroll paint offset
 	bool m_zoomDirty = false; // zoom application coalesced to vsync tick
 	bool m_zoomYDirty = false;

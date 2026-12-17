@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <map>
 
 #include "AudioEngine.h"
 #include "Engine.h"
@@ -130,34 +129,6 @@ inline double extrapolatedTickPosition(const Timeline& timeline, bool playing,
 		predictedTicks += errTicks * std::min(1.0, dtSeconds * 8.0);
 	}
 	return predictedTicks;
-}
-
-
-// Shared prediction state per Timeline: every UI consumer (editors'
-// position lines and the ruler marker) must sample the SAME
-// extrapolated position, otherwise their independent predictors
-// diverge by a few ticks and the arrow visibly leaves the line.
-struct ExtrapolationState
-{
-	double predictedTicks = 0;
-	std::chrono::steady_clock::time_point lastTime{};
-	bool initialized = false;
-	double lastExact = -1;
-	std::chrono::steady_clock::time_point lastExactChange{};
-	bool advancing = false;
-};
-
-inline ExtrapolationState& extrapolationStateFor(const Timeline& tl)
-{
-	static std::map<const Timeline*, ExtrapolationState> states;
-	return states[&tl];
-}
-
-inline double extrapolatedTickPosition(const Timeline& timeline, bool playing)
-{
-	auto& st = extrapolationStateFor(timeline);
-	return extrapolatedTickPosition(timeline, playing, st.predictedTicks,
-		st.lastTime, st.initialized, st.lastExact, st.lastExactChange, st.advancing);
 }
 
 } // namespace lmms::gui

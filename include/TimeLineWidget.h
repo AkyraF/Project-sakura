@@ -148,6 +148,11 @@ public:
 
 	void setXOffset(const int x);
 
+	// Editor-fed playhead pixel X (editor coords; this widget sits
+	// at x=0): when >= 0 the ruler arrow is drawn exactly there so
+	// it always sits on the editor's position line. -1 = own clock.
+	void setExternalMarkerX(int x) { m_externalMarkerX = x; }
+
 	// Sub-tick content shift in px (continuous-scroll glide):
 	// ruler bars/loop/marker are drawn offset by this so they move
 	// continuously instead of jumping on whole-tick scroll steps.
@@ -260,6 +265,13 @@ private:
 	bool m_isPlayheadVisible = true;
 
 	int m_scrollShiftPx = 0;
+	int m_externalMarkerX = -1;
+	double m_predictedTicks = 0;
+	std::chrono::steady_clock::time_point m_lastPredictTime{};
+	bool m_predictInitialized = false;
+	double m_lastExactTick = -1;
+	std::chrono::steady_clock::time_point m_lastExactChange{};
+	bool m_timelineAdvancing = false;
 
 	TextFloat* m_hint = nullptr;
 	int m_initalXSelect;

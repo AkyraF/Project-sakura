@@ -824,7 +824,9 @@ void SongEditor::updatePosition()
 			// TrackContentWidget::setScrollFracPx), so content motion
 			// glides at any zoom instead of stepping whole ticks.
 			const double tickFloat = extrapolatedTickPosition(*m_timeLine->timeline(),
-				m_song->isPlaying());
+				m_song->isPlaying(), m_predictedTicks, m_lastPredictTime,
+				m_predictInitialized, m_lastExactTick, m_lastExactChange,
+				m_timelineAdvancing);
 			const double target = std::max(0.0, tickFloat
 				- static_cast<double>(w) * TimePos::ticksPerBar() / pixelsPerBar() / 2.0);
 			const int scrollTick = static_cast<int>(std::lround(target));
@@ -847,7 +849,6 @@ void SongEditor::updatePosition()
 
 void SongEditor::setContinuousScrollFracPx(int px)
 {
-	m_scrollFracPx = px;
 	for (auto* tv : trackViews())
 	{
 		tv->getTrackContentWidget()->setScrollFracPx(px);
@@ -865,10 +866,11 @@ void SongEditor::updatePositionLine()
 	const auto widgetWidth = compactTrackButtons ? DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT : DEFAULT_SETTINGS_WIDGET_WIDTH;
 	const auto trackOpWidth = compactTrackButtons ? TRACK_OP_WIDTH_COMPACT : TRACK_OP_WIDTH;
 	const double tickFloat = extrapolatedTickPosition(*m_timeLine->timeline(),
-		m_song->isPlaying());
-	// Content shifts by -frac during continuous scroll; the line
-	// must ride the same shift or it leaves the ruler arrow behind.
-	const int x = m_timeLine->markerXf(tickFloat) - m_scrollFracPx;
+		m_song->isPlaying(), m_predictedTicks, m_lastPredictTime, m_predictInitialized,
+		m_lastExactTick, m_lastExactChange, m_timelineAdvancing);
+	const int x = m_timeLine->markerXf(tickFloat);
+	// Ruler arrow follows this line exactly.
+	m_timeLine->setExternalMarkerX(x);
 	if( x >= trackOpWidth + widgetWidth -1 )
 	{
 		m_positionLine->show();
