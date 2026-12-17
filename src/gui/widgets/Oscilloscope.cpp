@@ -54,10 +54,9 @@ Oscilloscope::Oscilloscope( QWidget * _p ) :
 
 	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
 	m_buffer = new SampleFrame[frames];
-	m_prevBuffer = new SampleFrame[frames];
+	m_displayPoints = new QPointF[2 * frames];
 
 	zeroSampleFrames(m_buffer, frames);
-	zeroSampleFrames(m_prevBuffer, frames);
 
 
 	setToolTip(tr("Oscilloscope"));
@@ -69,7 +68,7 @@ Oscilloscope::Oscilloscope( QWidget * _p ) :
 Oscilloscope::~Oscilloscope()
 {
 	delete[] m_buffer;
-	delete[] m_prevBuffer;
+	delete[] m_displayPoints;
 	delete[] m_points;
 }
 
@@ -81,10 +80,7 @@ void Oscilloscope::updateAudioBuffer(const SampleFrame* buffer)
 	if( !Engine::getSong()->isExporting() )
 	{
 		const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
-		// Keep previous period for crossfaded (continuous) display
-		memcpy(m_prevBuffer, m_buffer, sizeof(SampleFrame) * frames);
 		memcpy(m_buffer, buffer, sizeof(SampleFrame) * frames);
-		m_lastBufferTime = std::chrono::steady_clock::now();
 	}
 }
 
@@ -186,13 +182,16 @@ void Oscilloscope::paintEvent( QPaintEvent * )
 		int x_base = 2;
 		const qreal y_base = height() / 2 - 0.5;
 
-		// Crossfade factor: progresses over one audio period so the
-		// waveform morphs continuously instead of jumping per period.
-		const double periodMs = audioEngine->outputSampleRate() > 0
-			? frames * 1000.0 / audioEngine->outputSampleRate() : 12.0;
-		const double elapsedMs = std::chrono::duration<double, std::milli>(
-			std::chrono::steady_clock::now() - m_lastBufferTime).count();
-		const double blend = m_prevBuffer ? std::clamp(elapsedMs / std::max(periodMs, 1.0), 0.0, 1.0) : 1.0;
+		// Exponential smoothing toward the latest period waveform:
+		// the displayed shape morphs continuously (UtauV-style)
+		// instead of jumping whenever a new audio period lands.
+		const auto nowT = std::chrono::steady_clock::now();
+		const double paintDt = m_displayInit
+			? std::chrono::duration<double>(nowT - m_lastPaintTime).count() : 1.0;
+		m_lastPaintTime = nowT;
+		const double smoothAlpha = (!m_displayInit || paintDt > 0.25)
+			? 1.0 : 1.0 - std::exp(-paintDt / 0.045);
+		m_displayInit = true;
 
 		qreal const width = 0.7;
 		for( ch_cnt_t ch = 0; ch < DEFAULT_CHANNELS; ++ch )
@@ -204,15 +203,25 @@ void Oscilloscope::paintEvent( QPaintEvent * )
 
 			for (auto frame = std::size_t{0}; frame < frames; ++frame)
 			{
-				const float curS = m_buffer[frame][ch];
-				const float prevS = m_prevBuffer ? m_prevBuffer[frame][ch] : curS;
-				sample_t const clippedSample = AudioEngine::clip(
-					static_cast<sample_t>(prevS + (curS - prevS) * blend));
+				sample_t const clippedSample = AudioEngine::clip(m_buffer[frame][ch]);
 				m_points[frame] = QPointF(
 					x_base + static_cast<qreal>(frame) * xd,
 					y_base + ( static_cast<qreal>(clippedSample) * half_h ) );
 			}
-			p.drawPolyline( m_points, frames );
+			// Blend targets into the persistent display shape, then draw it
+			QPointF* disp = m_displayPoints + ch * frames;
+			for (auto frame = std::size_t{0}; frame < frames; ++frame)
+			{
+				if (smoothAlpha >= 1.0)
+				{
+					disp[frame] = m_points[frame];
+				}
+				else
+				{
+					disp[frame] += (m_points[frame] - disp[frame]) * smoothAlpha;
+				}
+			}
+			p.drawPolyline( disp, frames );
 		}
 	}
 	else

@@ -85,8 +85,9 @@ private:
 	QPointF * m_points;
 
 	SampleFrame* m_buffer;
-	SampleFrame* m_prevBuffer = nullptr;
-	std::chrono::steady_clock::time_point m_lastBufferTime{};
+	QPointF* m_displayPoints = nullptr; // smoothed waveform (2ch x frames)
+	std::chrono::steady_clock::time_point m_lastPaintTime{};
+	bool m_displayInit = false;
 	bool m_active;
 
 	QColor m_leftChannelColor;
