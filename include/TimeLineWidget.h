@@ -30,6 +30,7 @@
 
 #include <QSize>
 #include <QWidget>
+#include <QOpenGLWidget>
 
 #include "FramePacing.h"
 #include "Song.h"
@@ -52,7 +53,7 @@ class TextFloat;
 
 
 
-class TimeLineWidget : public QWidget
+class TimeLineWidget : public QOpenGLWidget
 {
 	Q_OBJECT
 public:
@@ -185,7 +186,7 @@ public slots:
 	void toggleAutoScroll( int _n );
 
 protected:
-	void paintEvent( QPaintEvent * _pe ) override;
+	void paintGL() override;
 	void mousePressEvent( QMouseEvent * _me ) override;
 	void mouseMoveEvent( QMouseEvent * _me ) override;
 	void mouseReleaseEvent( QMouseEvent * _me ) override;

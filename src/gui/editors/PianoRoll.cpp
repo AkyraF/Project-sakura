@@ -5395,6 +5395,7 @@ int PianoRoll::resizeGripWidth(const Note& note) const
 
 void PianoRoll::paintGL()
 {
+
 	struct PaintTimer {
 		std::chrono::steady_clock::time_point t0{std::chrono::steady_clock::now()};
 		~PaintTimer() {

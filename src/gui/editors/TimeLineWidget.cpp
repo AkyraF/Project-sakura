@@ -48,7 +48,7 @@ namespace
 
 TimeLineWidget::TimeLineWidget(const int xoff, const int yoff, const float ppb, Timeline& timeline,
 		const TimePos& begin, QWidget* parent) :
-	QWidget{parent},
+	QOpenGLWidget{parent},
 	m_xOffset{xoff},
 	m_ppb{ppb},
 	m_timeline{&timeline},
@@ -130,7 +130,7 @@ void TimeLineWidget::toggleAutoScroll( int _n )
 	m_autoScroll = static_cast<AutoScrollState>( _n );
 }
 
-void TimeLineWidget::paintEvent( QPaintEvent * )
+void TimeLineWidget::paintGL()
 {
 	QPainter p( this );
 

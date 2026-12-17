@@ -26,6 +26,7 @@
 #define LMMS_GUI_TRACK_CONTENT_WIDGET_H
 
 #include <QWidget>
+#include <QOpenGLWidget>
 
 #include "JournallingObject.h"
 #include "TimePos.h"
@@ -44,7 +45,7 @@ namespace gui
 class ClipView;  // IWYU pragma: keep
 class TrackView;
 
-class TrackContentWidget : public QWidget, public JournallingObject
+class TrackContentWidget : public QOpenGLWidget, public JournallingObject
 {
 	Q_OBJECT
 
@@ -117,7 +118,7 @@ public:
 	// Sub-tick continuous-scroll offset in pixels (song editor only):
 	// applied to clip positions and the tiled background so scrolling
 	// is not quantized to whole-tick scrollbar steps.
-	void setScrollFracPx(int px) { m_scrollFracPx = px; }
+	void setScrollFracPx(int px);
 
 public slots:
 	void update();
@@ -137,7 +138,7 @@ protected:
 	void dropEvent( QDropEvent * de ) override;
 	void mousePressEvent( QMouseEvent * me ) override;
 	void mouseReleaseEvent( QMouseEvent * me ) override;
-	void paintEvent( QPaintEvent * pe ) override;
+	void paintGL() override;
 	void resizeEvent( QResizeEvent * re ) override;
 
 	QString nodeName() const override

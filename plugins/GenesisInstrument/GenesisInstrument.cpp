@@ -1572,10 +1572,12 @@ GenesisInstrumentView::GenesisInstrumentView(Instrument * instrument, QWidget * 
 	InstrumentView(instrument, parent),
 	m_synth(static_cast<GenesisInstrument *>(instrument))
 {
+	setStyleSheet(QStringLiteral("background: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+		"stop:0 #1b2735, stop:1 #10161f);"));
 	auto * layout = new QVBoxLayout(this);
 
 	auto * title = new QLabel(tr("Sega Genesis Chip — YM2612 FM + SN76489 PSG"), this);
-	title->setStyleSheet(QStringLiteral("font-weight: bold; font-size: 14px;"));
+	title->setStyleSheet(QStringLiteral("font-weight: bold; font-size: 14px; color: #7fd4ff;"));
 	layout->addWidget(title);
 
 	auto * modeRow = new QHBoxLayout;
@@ -1631,7 +1633,7 @@ GenesisInstrumentView::GenesisInstrumentView(Instrument * instrument, QWidget * 
 	layout->addLayout(presetRow);
 
 	auto * fmLabel = new QLabel(tr("YM2612 FM"), this);
-	fmLabel->setStyleSheet(QStringLiteral("font-weight: bold;"));
+	fmLabel->setStyleSheet(QStringLiteral("font-weight: bold; color: #3bb1ef;"));
 	layout->addWidget(fmLabel);
 
 	auto * fmRow = new QHBoxLayout;
@@ -1683,7 +1685,7 @@ GenesisInstrumentView::GenesisInstrumentView(Instrument * instrument, QWidget * 
 	layout->addLayout(grid);
 
 	auto * psgLabel = new QLabel(tr("SN76489 PSG"), this);
-	psgLabel->setStyleSheet(QStringLiteral("font-weight: bold;"));
+	psgLabel->setStyleSheet(QStringLiteral("font-weight: bold; color: #c4a6ff;"));
 	layout->addWidget(psgLabel);
 
 	auto * psgRow = new QHBoxLayout;

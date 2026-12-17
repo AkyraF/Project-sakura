@@ -53,7 +53,7 @@ lmms--gui--Knob {
 
 lmms--gui--AutomationEditor {
 	color: #ffffff;
-	background-color: #141616;
+	background-color: #12141e;
 	qproperty-backgroundShade: rgba(255, 255, 255, 15);
 	qproperty-nodeInValueColor: rgba(103, 73, 194, 150);
 	qproperty-nodeOutValueColor: rgba(125, 40, 40, 150);
@@ -95,7 +95,7 @@ QLineEdit:focus {
 
 QTextEdit, QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
 	color: #d1d8e4;
-	selection-background-color: #175778;
+	selection-background-color: #1b6ea3;
 }
 
 QToolTip {
@@ -175,21 +175,21 @@ lmms--gui--PositionLine {
 }
 
 lmms--gui--PianoRoll {
-	background-color: #141616;
+	background-color: #10151c;
 	qproperty-backgroundShade: rgba(255, 255, 255, 10);
-	qproperty-noteModeColor: #108dcf;
-	qproperty-noteColor: #108dcf;
+	qproperty-noteModeColor: #2ea6ec;
+	qproperty-noteColor: #2ea6ec;
 	qproperty-stepNoteColor: #9b1313;
 	qproperty-currentStepNoteColor: rgb(245, 3, 139);
 	qproperty-noteTextColor: #ffffff;
 	qproperty-noteOpacity: 165;
 	qproperty-noteBorders: false; /* boolean property, set false to have borderless notes */
-	qproperty-selectedNoteColor: #064d79;
+	qproperty-selectedNoteColor: #0b6cb4;
 	qproperty-ghostNoteColor: #1e1e1e;
 	qproperty-ghostNoteTextColor: #ffffff;
 	qproperty-ghostNoteOpacity: 60;
 	qproperty-ghostNoteBorders: false;
-	qproperty-barColor: #0b5e8a;
+	qproperty-barColor: #14709f;
 	qproperty-markedSemitoneColor: rgba(255, 255, 255, 30);
 	qproperty-knifeCutLine: rgba(255, 0, 0, 255);
 	/* Piano keys */
@@ -208,12 +208,12 @@ lmms--gui--PianoRoll {
 
 	/* Grid colors */
 	qproperty-lineColor: #292929;
-	qproperty-beatLineColor: #2c556b;
-	qproperty-barLineColor: #417fa0;
+	qproperty-beatLineColor: #38657d;
+	qproperty-barLineColor: #4b93b8;
 
 	/* Text on the white piano keys */
 	qproperty-textColor: #000000;
-	qproperty-textColorLight: #108dcf;
+	qproperty-textColorLight: #2ea6ec;
 	qproperty-textShadow: #ffffff;
 }
 
@@ -221,7 +221,7 @@ lmms--gui--TabWidget {
 	background-color: #262b30;
 	qproperty-tabText: rgba(255, 255, 255, 180);
 	qproperty-tabTitleText: #ffffff;
-	qproperty-tabSelected: #1c3949;
+	qproperty-tabSelected: #155a80;
 	qproperty-tabTextSelected: rgba(255, 255, 255, 255);
 	qproperty-tabBackground: #181b1f;
 	qproperty-tabBorder: #181b1f;
@@ -605,13 +605,13 @@ lmms--gui--EffectControlDialog QGroupBox::title {
 /* main toolbar */
 
 QWidget#mainToolbar {
-	background: qlineargradient(spread:reflect, x1:0, y1:0, x2:0, y2:1, stop:0 #373f47, stop:1 #1d2122);
+	background: qlineargradient(spread:reflect, x1:0, y1:0, x2:0, y2:1, stop:0 #2b3d4d, stop:1 #131a21);
 }
 
 /* smaller toolbars */
 
 QToolBar {
-	background: qlineargradient(spread:reflect, x1:0, y1:0, x2:0, y2:1, stop:0 #434b57, stop:1 #22252c);
+	background: qlineargradient(spread:reflect, x1:0, y1:0, x2:0, y2:1, stop:0 #3b4c5e, stop:1 #171e26);
 	border: none;
 	padding: 2px;
 	spacing: 0;
@@ -627,7 +627,7 @@ QToolBar::separator {
 QToolButton, QToolButton::menu-button {
 	margin: 1px;
 	padding: 2px 2px 2px 2px;
-	border-top: 1px solid #778394;
+	border-top: 1px solid #7fb6d9;
 	border-bottom: 1px solid #1e2226;
 	border-radius: 2px;
 	background: qlineargradient(spread:reflect, x1:0, y1:0, x2:0, y2:1 stop:0 #636c7a, stop:1 #343840);
@@ -636,7 +636,7 @@ QToolButton, QToolButton::menu-button {
 }
 
 QToolButton:hover {
-	border-top: 1px solid #909eb3;
+	border-top: 1px solid #a8dcff;
 	border-bottom: 1px solid #1e2226;
 	border-radius: 2px;
 	background: qlineargradient(spread:reflect, x1:0, y1:0, x2:0, y2:1, stop:0 #7c8799, stop:1 #343840)

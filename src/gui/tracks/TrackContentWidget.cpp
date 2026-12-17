@@ -63,7 +63,7 @@ const int MIN_PIXELS_BETWEEN_LINES = 4;
  * \param parent The parent track.
  */
 TrackContentWidget::TrackContentWidget( TrackView * parent ) :
-	QWidget( parent ),
+	QOpenGLWidget( parent ),
 	m_trackView( parent ),
 	m_darkerColor( Qt::SolidPattern ),
 	m_lighterColor( Qt::SolidPattern ),
@@ -225,6 +225,28 @@ void TrackContentWidget::update()
  *
  * \param newPos The MIDI time to move to.
  */
+void TrackContentWidget::setScrollFracPx(int px)
+{
+	const int delta = px - m_scrollFracPx;
+	m_scrollFracPx = px;
+	if (delta == 0 || m_clipViews.isEmpty())
+	{
+		return;
+	}
+	// Shift clip widgets with the sub-tick fraction immediately so
+	// clips glide with the painted background every frame instead
+	// of jumping only on whole-tick scroll steps.
+	setUpdatesEnabled(false);
+	for (ClipView * clipView : m_clipViews)
+	{
+		clipView->move(clipView->x() - delta, clipView->y());
+	}
+	setUpdatesEnabled(true);
+	update();
+}
+
+
+
 void TrackContentWidget::changePosition( const TimePos & newPos )
 {
 	if (m_trackView->trackContainerView() == getGUI()->patternEditor()->m_editor)
@@ -600,12 +622,15 @@ void TrackContentWidget::mouseReleaseEvent( QMouseEvent * me )
  *
  * \param pe the Paint Event to respond to
  */
-void TrackContentWidget::paintEvent( QPaintEvent * pe )
+void TrackContentWidget::paintGL()
 {
 	// Assume even-pixels-per-bar. Makes sense, should be like this anyways
 	const TrackContainerView * tcv = m_trackView->trackContainerView();
 	int ppb = static_cast<int>( tcv->pixelsPerBar() );
 	QPainter p( this );
+	// GL paint device does not auto-clear: fill base color first
+	// (pattern editor draws nothing else).
+	p.fillRect( rect(), palette().brush( QPalette::Base ) );
 	// Don't draw background on Pattern Editor
 	if (m_trackView->trackContainerView() != getGUI()->patternEditor()->m_editor)
 	{
@@ -626,7 +651,10 @@ void TrackContentWidget::resizeEvent( QResizeEvent * resizeEvent )
 	// Update background
 	updateBackground();
 	// Force redraw
-	QWidget::resizeEvent( resizeEvent );
+	if( resizeEvent )
+	{
+		QOpenGLWidget::resizeEvent( resizeEvent );
+	}
 }
 
 

@@ -40,7 +40,7 @@ namespace lmms::gui
 
 
 Oscilloscope::Oscilloscope( QWidget * _p ) :
-	QWidget( _p ),
+	QOpenGLWidget( _p ),
 	m_background( embed::getIconPixmap( "output_graph" ) ),
 	m_points( new QPointF[Engine::audioEngine()->framesPerPeriod()] ),
 	m_active( false ),
@@ -153,7 +153,7 @@ void Oscilloscope::setClippingColor(QColor const & clippingColor)
 }
 
 
-void Oscilloscope::paintEvent( QPaintEvent * )
+void Oscilloscope::paintGL()
 {
 	QPainter p( this );
 
