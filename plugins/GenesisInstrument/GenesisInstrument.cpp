@@ -1,0 +1,1790 @@
+/*
+ * GenesisInstrument.cpp - Sega Genesis chip instrument (YM2612 FM + SN76489 PSG)
+ *
+ * Copyright (c) 2026 Utams Sakura contributors
+ *
+ * This file is part of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License
+ * as published by the Free Software Foundation; either version 2
+ * of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
+ */
+
+#include "GenesisInstrument.h"
+
+#include <cmath>
+
+#include <QComboBox>
+#include <QDomDocument>
+#include <QDomElement>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QVBoxLayout>
+
+#include "InstrumentTrack.h"
+#include "Knob.h"
+#include "NotePlayHandle.h"
+#include "SampleFrame.h"
+#include "embed.h"
+#include "plugin_export.h"
+
+namespace lmms
+{
+
+extern "C"
+{
+
+Plugin::Descriptor PLUGIN_EXPORT genesisinstrument_plugin_descriptor =
+{
+	LMMS_STRINGIFY( PLUGIN_NAME ),
+	"Sega Genesis Chip",
+	QT_TRANSLATE_NOOP( "PluginBrowser",
+			"YM2612 FM (6ch/4op) + SN76489 PSG chip instrument with CHIP and uncapped SUPERNOVA modes" ),
+	"LMMS VST3 fork contributors",
+	0x0100,
+	Plugin::Type::Instrument,
+	new PluginPixmapLoader( "logo" ),
+	nullptr,
+	nullptr,
+} ;
+
+} // extern "C"
+
+namespace
+{
+
+// 1024-entry sine table for CHIP mode (phase-truncated, no interpolation)
+const float * chipSineTable()
+{
+	static float table[1024];
+	static bool ready = false;
+	if (!ready)
+	{
+		for (int i = 0; i < 1024; ++i)
+		{
+			table[i] = std::sin(2.0 * 3.14159265358979323846 * i / 1024.0);
+		}
+		ready = true;
+	}
+	return table;
+}
+
+const float kChipMultiples[] = {0.5f, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+
+float quantizeMultiple(float ratio)
+{
+	float best = kChipMultiples[0];
+	float bestDiff = std::abs(ratio - best);
+	for (float m : kChipMultiples)
+	{
+		const float d = std::abs(ratio - m);
+		if (d < bestDiff)
+		{
+			bestDiff = d;
+			best = m;
+		}
+	}
+	return best;
+}
+
+} // namespace
+
+static const int kEgInc[] = {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 4, 2, 2, 2, 4, 2, 4, 2, 4, 2, 4, 2, 4, 2, 4, 4, 4, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 8, 4, 8, 4, 8, 4, 8, 4, 8, 4, 8, 4, 8, 4, 8, 8, 8, 4, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 0, 0};
+static const int kEgRateSelect[] = {144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128};
+static const int kEgRateShift[] = {11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 10, 10, 10, 10, 9, 9, 9, 9, 8, 8, 8, 8, 7, 7, 7, 7, 6, 6, 6, 6, 5, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const int kSlIndex[] = {0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 992};
+
+GenesisInstrument::GenesisInstrument(InstrumentTrack * track) :
+	Instrument(track, &genesisinstrument_plugin_descriptor),
+	m_quality(0, 0, 1, this, tr("Quality mode")),
+	m_channelMode(0, 0, 2, this, tr("Channel mode")),
+	m_algorithm(4.f, 0.f, 7.f, 1.f, this, tr("FM algorithm")),
+	m_feedback(1.f, 0.f, 7.f, 1.f, this, tr("FM feedback")),
+	m_lfoSpeed(0.f, 0.f, 7.f, 1.f, this, tr("LFO speed")),
+	m_lfoAms(0.f, 0.f, 3.f, 1.f, this, tr("LFO AMS depth")),
+	m_lfoPms(0.f, 0.f, 7.f, 1.f, this, tr("LFO PMS depth")),
+	m_tl{{FloatModel(55.f, 0.f, 127.f, 1.f, this, tr("OP1 total level")),
+	      FloatModel(18.f, 0.f, 127.f, 1.f, this, tr("OP2 total level")),
+	      FloatModel(70.f, 0.f, 127.f, 1.f, this, tr("OP3 total level")),
+	      FloatModel(8.f, 0.f, 127.f, 1.f, this, tr("OP4 total level"))}},
+	m_ratio{{FloatModel(1.f, 0.5f, 16.f, 0.5f, this, tr("OP1 ratio")),
+	         FloatModel(1.f, 0.5f, 16.f, 0.5f, this, tr("OP2 ratio")),
+	         FloatModel(1.f, 0.5f, 16.f, 0.5f, this, tr("OP3 ratio")),
+	         FloatModel(1.f, 0.5f, 16.f, 0.5f, this, tr("OP4 ratio"))}},
+	m_detune{{FloatModel(0.f, -3.f, 3.f, 1.f, this, tr("OP1 detune")),
+	          FloatModel(0.f, -3.f, 3.f, 1.f, this, tr("OP2 detune")),
+	          FloatModel(0.f, -3.f, 3.f, 1.f, this, tr("OP3 detune")),
+	          FloatModel(0.f, -3.f, 3.f, 1.f, this, tr("OP4 detune"))}},
+	m_env{{{FloatModel(31.f, 0.f, 31.f, 1.f, this, tr("OP1 attack")),
+	        FloatModel(20.f, 0.f, 31.f, 1.f, this, tr("OP1 decay")),
+	        FloatModel(3.f, 0.f, 15.f, 1.f, this, tr("OP1 sustain level")),
+	        FloatModel(16.f, 0.f, 31.f, 1.f, this, tr("OP1 release"))},
+	       {FloatModel(31.f, 0.f, 31.f, 1.f, this, tr("OP2 attack")),
+	        FloatModel(24.f, 0.f, 31.f, 1.f, this, tr("OP2 decay")),
+	        FloatModel(0.f, 0.f, 15.f, 1.f, this, tr("OP2 sustain level")),
+	        FloatModel(18.f, 0.f, 31.f, 1.f, this, tr("OP2 release"))},
+	       {FloatModel(31.f, 0.f, 31.f, 1.f, this, tr("OP3 attack")),
+	        FloatModel(16.f, 0.f, 31.f, 1.f, this, tr("OP3 decay")),
+	        FloatModel(8.f, 0.f, 15.f, 1.f, this, tr("OP3 sustain level")),
+	        FloatModel(16.f, 0.f, 31.f, 1.f, this, tr("OP3 release"))},
+	       {FloatModel(31.f, 0.f, 31.f, 1.f, this, tr("OP4 attack")),
+	        FloatModel(26.f, 0.f, 31.f, 1.f, this, tr("OP4 decay")),
+	        FloatModel(0.f, 0.f, 15.f, 1.f, this, tr("OP4 sustain level")),
+	        FloatModel(18.f, 0.f, 31.f, 1.f, this, tr("OP4 release"))}}},
+	m_rs{{FloatModel(0.f, 0.f, 3.f, 1.f, this, tr("OP1 rate scale")),
+	      FloatModel(0.f, 0.f, 3.f, 1.f, this, tr("OP2 rate scale")),
+	      FloatModel(0.f, 0.f, 3.f, 1.f, this, tr("OP3 rate scale")),
+	      FloatModel(0.f, 0.f, 3.f, 1.f, this, tr("OP4 rate scale"))}},
+	m_d2r{{FloatModel(0.f, 0.f, 31.f, 1.f, this, tr("OP1 decay2")),
+	       FloatModel(0.f, 0.f, 31.f, 1.f, this, tr("OP2 decay2")),
+	       FloatModel(0.f, 0.f, 31.f, 1.f, this, tr("OP3 decay2")),
+	       FloatModel(0.f, 0.f, 31.f, 1.f, this, tr("OP4 decay2"))}},
+	m_psgSquareLevel(0.7f, 0.f, 1.f, 0.01f, this, tr("PSG square level")),
+	m_psgNoiseLevel(0.5f, 0.f, 1.f, 0.01f, this, tr("PSG noise level")),
+	m_noiseMode(0, 0, 1, this, tr("PSG noise type")),
+	m_masterVolume(0.9f, 0.f, 4.f, 0.01f, this, tr("Master volume")),
+	m_masterTune(0.f, -100.f, 100.f, 1.f, this, tr("Master tune")),
+	m_preset(5, 0, 180, this, tr("Patch preset"))
+{
+	m_fmSlots.fill(nullptr);
+	m_psgSlots.fill(nullptr);
+}
+
+double GenesisInstrument::rateToSeconds(int rate, double base)
+{
+	if (rate <= 0)
+	{
+		return 30.0;
+	}
+	const double seconds = base * std::pow(2.0, (31 - rate) * 0.5);
+	return std::min(seconds, 30.0);
+}
+
+double GenesisInstrument::tlToGain(int tl)
+{
+	// YM2612 total level: 0.75 dB per step, 127 steps ~ 95 dB range
+	return std::pow(10.0, -0.75 * std::clamp(tl, 0, 127) / 20.0);
+}
+
+double GenesisInstrument::sineValue(double phaseCycles, bool supernova)
+{
+	const double frac = phaseCycles - std::floor(phaseCycles);
+	if (supernova)
+	{
+		return std::sin(frac * 2.0 * 3.14159265358979323846);
+	}
+	const int index = static_cast<int>(frac * 1024.0) & 1023;
+	return chipSineTable()[index];
+}
+
+double GenesisInstrument::quantizeLevel(double level, bool supernova)
+{
+	if (supernova)
+	{
+		return std::clamp(level, 0.0, 1.0);
+	}
+	// CHIP mode: envelope levels live on a 128-step ladder
+	return std::floor(std::clamp(level, 0.0, 1.0) * 127.0) / 127.0;
+}
+
+GenesisInstrument::Voice * GenesisInstrument::createVoice(NotePlayHandle * note)
+{
+	auto * voice = new GenesisInstrument::Voice;
+	voice->seq = m_nextSeq++;
+	const bool supernova = m_quality.value() == 1;
+	voice->supernatural = supernova;
+
+	const double tuneFactor = std::pow(2.0, m_masterTune.value() / 1200.0);
+	voice->freq = note->frequency() * tuneFactor;
+	voice->gain = std::clamp(static_cast<double>(note->getVolume()), 0.0, 1.0);
+	voice->key = note->key();
+	{
+		static const double kLfoHz[8] = {3.86, 5.41, 5.87, 6.22, 6.72, 9.47, 52.08, 83.33};
+		static const double kAmsDb[4] = {0.0, 1.4, 5.9, 11.8};
+		static const double kPmsCents[8] = {0.0, 3.4, 6.7, 10.0, 14.0, 20.0, 40.0, 80.0};
+		const int speedIdx = std::clamp(static_cast<int>(std::lround(m_lfoSpeed.value())), 0, 7);
+		const int amsIdx = std::clamp(static_cast<int>(std::lround(m_lfoAms.value())), 0, 3);
+		const int pmsIdx = std::clamp(static_cast<int>(std::lround(m_lfoPms.value())), 0, 7);
+		voice->lfoFreq = kLfoHz[speedIdx];
+		voice->lfoAmsDb = kAmsDb[amsIdx];
+		voice->lfoPmsCents = kPmsCents[pmsIdx];
+	}
+
+	const int fmCap = supernova ? 24 : 6;
+	const int psgCap = supernova ? 16 : 4;
+	const int squareCap = supernova ? 12 : 3;
+
+	auto slotFree = [](const GenesisInstrument::Voice * slot) {
+		return !slot || slot->done || slot->stolen;
+	};
+
+	int fmFree = -1;
+	for (int i = 0; i < fmCap; ++i)
+	{
+		if (slotFree(m_fmSlots[i]))
+		{
+			fmFree = i;
+			break;
+		}
+	}
+	int psgFree = -1;
+	for (int i = 0; i < psgCap; ++i)
+	{
+		if (slotFree(m_psgSlots[i]))
+		{
+			psgFree = i;
+			break;
+		}
+	}
+
+	auto stealOldestFm = [this, fmCap]() {
+		int best = 0;
+		uint64_t bestSeq = ~uint64_t{0};
+		for (int i = 0; i < fmCap; ++i)
+		{
+			if (m_fmSlots[i] && m_fmSlots[i]->seq < bestSeq)
+			{
+				bestSeq = m_fmSlots[i]->seq;
+				best = i;
+			}
+		}
+		if (m_fmSlots[best])
+		{
+			m_fmSlots[best]->stolen = true;
+			m_fmSlots[best]->slot = -1;
+		}
+		return best;
+	};
+
+	auto stealOldestPsg = [this, psgCap]() {
+		int best = 0;
+		uint64_t bestSeq = ~uint64_t{0};
+		for (int i = 0; i < psgCap; ++i)
+		{
+			if (m_psgSlots[i] && m_psgSlots[i]->seq < bestSeq)
+			{
+				bestSeq = m_psgSlots[i]->seq;
+				best = i;
+			}
+		}
+		if (m_psgSlots[best])
+		{
+			m_psgSlots[best]->stolen = true;
+			m_psgSlots[best]->slot = -1;
+		}
+		return best;
+	};
+
+	const int channelMode = m_channelMode.value();
+
+	bool usePsg = false;
+	if (channelMode == 2)
+	{
+		usePsg = true;
+	}
+	else if (channelMode == 0 && fmFree < 0 && psgFree >= 0)
+	{
+		usePsg = true; // Auto: spill into PSG before stealing an FM channel
+	}
+
+	if (usePsg)
+	{
+		const int slot = psgFree >= 0 ? psgFree : stealOldestPsg();
+		voice->psg = true;
+		voice->noise = slot >= squareCap;
+		voice->slot = slot;
+		m_psgSlots[slot] = voice;
+		voice->pan = ((slot % 6) - 2.5) * 0.10;
+
+		if (voice->noise)
+		{
+			voice->noiseReg = 0x8000;
+			if (supernova)
+			{
+				voice->noiseClockFreq = std::clamp(voice->freq * 8.0, 100.0, 50000.0);
+			}
+			else
+			{
+				// CHIP: noise clock follows Tone2 register (rate 3 mode)
+				const double clockHz = 3579545.0;
+				int count = static_cast<int>(std::lround(clockHz / (32.0 * std::max(voice->freq, 1.0))));
+				count = std::clamp(count, 1, 1023);
+				voice->noiseClockFreq = clockHz / (32.0 * count);
+			}
+		}
+		if (!supernova)
+		{
+			// CHIP: 2 dB-step volume quantization from note velocity
+			static const float kPsgVol[16] = {1.f, 0.7943f, 0.6309f, 0.5012f, 0.3981f, 0.3162f,
+			                                  0.2512f, 0.1995f, 0.1585f, 0.1259f, 0.1f, 0.0794f,
+			                                  0.0631f, 0.0501f, 0.0398f, 0.f};
+			const int att = std::clamp(static_cast<int>(std::lround((1.0 - voice->gain) * 15.0)), 0, 15);
+			voice->gain = kPsgVol[att];
+		}
+		else if (supernova)
+		{
+			voice->psgFreq = voice->freq;
+		}
+		else
+		{
+			// SN76489 tone generator: freq = clock / (32 * count), count 1..1023
+			const double clockHz = 3579545.0;
+			int count = static_cast<int>(std::lround(clockHz / (32.0 * std::max(voice->freq, 1.0))));
+			count = std::clamp(count, 1, 1023);
+			voice->psgFreq = clockHz / (32.0 * count);
+		}
+	}
+	else
+	{
+		const int slot = fmFree >= 0 ? fmFree : stealOldestFm();
+		voice->slot = slot;
+		m_fmSlots[slot] = voice;
+		voice->pan = ((slot % 6) - 2.5) * 0.12;
+		voice->algorithm = m_algorithm.value();
+		voice->feedback = m_feedback.value();
+		// Loudness normalization: real patches sum quietly by design
+		// (the console mixes 6 channels); scale so carrier sum lands
+		// in a usable range, like the font's normalized samples.
+		{
+			static const int kCarriers[8][4] = {{3, -1, -1, -1}, {1, 3, -1, -1}, {3, -1, -1, -1},
+			                                    {3, -1, -1, -1}, {1, 3, -1, -1}, {1, 3, -1, -1},
+			                                    {1, 2, 3, -1}, {0, 1, 2, 3}};
+			double carrierSum = 0.0;
+			for (int c = 0; c < 4; ++c)
+			{
+				const int op = kCarriers[voice->algorithm][c];
+				if (op >= 0)
+				{
+					carrierSum += tlToGain(m_tl[op].value());
+				}
+			}
+			voice->outNorm = carrierSum > 0.001
+				? std::clamp(0.35 / carrierSum, 0.35, 24.0)
+				: 24.0;
+		}
+
+		// CHIP mode: key-scaled envelopes (higher notes decay faster, like KSR)
+		const double egKeyScale = supernova ? 1.0
+		                                    : std::clamp(std::pow(2.0, -(voice->key - 60) / 24.0), 0.25, 4.0);
+		for (int op = 0; op < 4; ++op)
+		{
+			float ratio = m_ratio[op].value();
+			if (!supernova)
+			{
+				ratio = quantizeMultiple(ratio);
+			}
+			const double detuneCents = m_detune[op].value() * (supernova ? 25.0 : 6.8);
+			voice->opFreq[op] = voice->freq * ratio * std::pow(2.0, detuneCents / 1200.0);
+			voice->tlGain[op] = tlToGain(m_tl[op].value());
+			voice->attSec[op] = rateToSeconds(m_env[op][0].value(), 0.0015) * egKeyScale;
+			voice->decSec[op] = rateToSeconds(m_env[op][1].value(), 0.004) * egKeyScale;
+			voice->relSec[op] = rateToSeconds(m_env[op][3].value(), 0.006) * egKeyScale;
+			const int sl = m_env[op][2].value();
+			voice->susGain[op] = sl >= 15 ? 0.0005 : std::pow(10.0, -3.0 * sl / 20.0);
+			{
+				static const int kFnum[12] = {617, 653, 692, 733, 777, 823, 872, 924, 979, 1037, 1099, 1164};
+				const int relKey = std::clamp(voice->key - 36, 0, 127);
+				const int kc = std::min(relKey / 12, 7) * 4 + ((kFnum[relKey % 12] >> 8) & 3);
+				const int rsOp = std::clamp(static_cast<int>(std::lround(m_rs[op].value())), 0, 3);
+				const int ksr = kc >> (3 - rsOp);
+				auto egIdx = [](int rate, int k) { return std::min(rate == 0 ? 0 : 32 + (rate << 1) + k, 127); };
+				auto egIdxRr = [](int rrModel, int k) {
+					const int rr4 = std::clamp(static_cast<int>(std::lround((rrModel - 1) / 2.0)), 0, 15);
+					return std::min(34 + (rr4 << 2) + k, 127);
+				};
+				const int arIdx = egIdx(static_cast<int>(std::lround(m_env[op][0].value())), ksr);
+				const int drIdx = egIdx(static_cast<int>(std::lround(m_env[op][1].value())), ksr);
+				const int d2Idx = egIdx(static_cast<int>(std::lround(m_d2r[op].value())), ksr);
+				const int rrIdx = egIdxRr(static_cast<int>(std::lround(m_env[op][3].value())), ksr);
+				voice->egSelAr[op] = kEgRateSelect[arIdx];
+				voice->egShiftAr[op] = kEgRateShift[arIdx];
+				voice->egSelDr[op] = kEgRateSelect[drIdx];
+				voice->egShiftDr[op] = kEgRateShift[drIdx];
+				voice->egSelD2[op] = kEgRateSelect[d2Idx];
+				voice->egShiftD2[op] = kEgRateShift[d2Idx];
+				voice->egSelRr[op] = kEgRateSelect[rrIdx];
+				voice->egShiftRr[op] = kEgRateShift[rrIdx];
+				voice->slIdx[op] = kSlIndex[std::clamp(sl, 0, 15)];
+				voice->egVol[op] = 1023;
+				voice->envGainChip[op] = 0.0;
+				if (arIdx >= 94)
+				{
+					// GX: attack blocked at max rate -> jump to decay/sustain
+					voice->egVol[op] = 0;
+					voice->envStage[op] = voice->slIdx[op] == 0 ? 2 : 1;
+					voice->envGainChip[op] = 1.0;
+				}
+			}
+		}
+	}
+	return voice;
+}
+
+void GenesisInstrument::freeVoice(GenesisInstrument::Voice * voice)
+{
+	if (!voice || voice->slot < 0)
+	{
+		return;
+	}
+	if (voice->psg)
+	{
+		if (voice->slot < static_cast<int>(m_psgSlots.size()) && m_psgSlots[voice->slot] == voice)
+		{
+			m_psgSlots[voice->slot] = nullptr;
+		}
+	}
+	else if (voice->slot < static_cast<int>(m_fmSlots.size()) && m_fmSlots[voice->slot] == voice)
+	{
+		m_fmSlots[voice->slot] = nullptr;
+	}
+}
+
+void GenesisInstrument::stepEnvelopes(GenesisInstrument::Voice * voice, double dt, bool supernova)
+{
+	const auto step = [voice, supernova](double h) {
+		for (int op = 0; op < 4; ++op)
+		{
+			double & level = voice->envLevel[op];
+			int & stage = voice->envStage[op];
+			const double sustain = voice->susGain[op];
+			switch (stage)
+			{
+			case 0: // attack
+				if (supernova)
+				{
+					level += (1.0 - level) * (1.0 - std::exp(-3.0 * h / voice->attSec[op]));
+				}
+				else
+				{
+					level += h / voice->attSec[op];
+				}
+				if (level >= 0.999)
+				{
+					level = 1.0;
+					stage = sustain >= 0.999 ? 2 : 1;
+				}
+				break;
+			case 1: // decay to sustain
+				if (supernova)
+				{
+					level = sustain + (level - sustain) * std::exp(-3.0 * h / voice->decSec[op]);
+				}
+				else
+				{
+					level -= (1.0 - sustain) * h / voice->decSec[op];
+					if (level < sustain)
+					{
+						level = sustain;
+					}
+				}
+				if (level <= sustain + 0.001)
+				{
+					level = sustain;
+					stage = 2;
+				}
+				break;
+			case 3: // release
+				if (supernova)
+				{
+					level *= std::exp(-3.0 * h / voice->relSec[op]);
+				}
+				else
+				{
+					level -= h / voice->relSec[op];
+				}
+				if (level <= 0.001)
+				{
+					level = 0.0;
+					stage = 4;
+				}
+				break;
+			default:
+				break;
+			}
+		}
+	};
+
+	if (supernova)
+	{
+		step(dt);
+	}
+	else
+	{
+	// CHIP mode: integer envelope generator (GX/MAME model). vol is an
+	// attenuation index 0..1023 (0 = loudest); ticks at Fs/3 of the
+	// 53.3 kHz internal rate (~17.8 kHz), rate-selected increments.
+	voice->egAcc += dt * 17767.0;
+	int guard = 0;
+	while (voice->egAcc >= 1.0 && guard < 16)
+	{
+		voice->egAcc -= 1.0;
+		++guard;
+		++voice->egTick;
+		const uint32_t tc = voice->egTick;
+		for (int op = 0; op < 4; ++op)
+		{
+			int & vol = voice->egVol[op];
+			int & stage = voice->envStage[op];
+			const int oldVol = vol;
+			auto tickHit = [tc](int sh) { return sh == 0 || (tc & ((1u << sh) - 1)) == 0; };
+			auto incOf = [tc](int sel, int sh) { return kEgInc[sel + static_cast<int>((tc >> sh) & 7u)]; };
+			switch (stage)
+			{
+			case 0: // attack: exponential approach to 0 attenuation
+				if (tickHit(voice->egShiftAr[op]))
+				{
+					vol += (~vol * incOf(voice->egSelAr[op], voice->egShiftAr[op])) >> 4;
+					if (vol <= 0)
+					{
+						vol = 0;
+						stage = voice->slIdx[op] == 0 ? 2 : 1;
+					}
+				}
+				break;
+			case 1: // decay to sustain level
+				if (tickHit(voice->egShiftDr[op]))
+				{
+					vol += incOf(voice->egSelDr[op], voice->egShiftDr[op]);
+					if (vol >= voice->slIdx[op])
+					{
+						vol = voice->slIdx[op];
+						stage = 2;
+					}
+				}
+				break;
+			case 2: // sustain: secondary decay (D2R), usually holds
+				if (tickHit(voice->egShiftD2[op]))
+				{
+					vol += incOf(voice->egSelD2[op], voice->egShiftD2[op]);
+					if (vol > 1023)
+					{
+						vol = 1023;
+					}
+				}
+				break;
+			case 3: // release
+				if (tickHit(voice->egShiftRr[op]))
+				{
+					vol += incOf(voice->egSelRr[op], voice->egShiftRr[op]);
+					if (vol >= 1023)
+					{
+						vol = 1023;
+						stage = 4;
+					}
+				}
+				break;
+			default:
+				break;
+			}
+			if (vol != oldVol)
+			{
+				voice->envGainChip[op] = std::pow(10.0, -vol * 0.09375 / 20.0);
+			}
+		}
+	}
+	if (guard == 16)
+	{
+		voice->egAcc = 0.0;
+	}
+	}
+
+	if (voice->released)
+	{
+		bool allOff = true;
+		for (int op = 0; op < 4; ++op)
+		{
+			if (voice->envStage[op] != 4)
+			{
+				allOff = false;
+				break;
+			}
+		}
+		voice->done = allOff;
+	}
+}
+
+double GenesisInstrument::opOutput(GenesisInstrument::Voice * voice, int op, double modCycles, bool supernova)
+{
+	const double envGain = supernova ? std::clamp(voice->envLevel[op], 0.0, 1.0)
+	                             : voice->envGainChip[op];
+	double out = sineValue(voice->phase[op] + modCycles, supernova) * voice->tlGain[op] * envGain;
+	if (!supernova)
+	{
+		// Discrete-DAC ladder masking (GX op_mask): low 5 bits cleared
+		// on carrier outputs per algorithm (DX OP1..OP4 order).
+		static const bool kMask[8][4] = {
+			{false, false, false, true},  {false, false, false, true},
+			{false, false, false, true},  {false, false, false, true},
+			{false, true, false, true},   {false, true, true, true},
+			{false, true, true, true},    {true, true, true, true}};
+		if (kMask[voice->algorithm][op])
+		{
+			const double step = 32.0 / 8191.0;
+			out = std::floor(out / step) * step;
+		}
+	}
+	return out;
+}
+
+double GenesisInstrument::renderFmSample(GenesisInstrument::Voice * voice, double dt, bool supernova)
+{
+	if (voice->done)
+	{
+		return 0.0;
+	}
+	stepEnvelopes(voice, dt, supernova);
+	voice->lfoPhase += voice->lfoFreq * dt;
+	if (voice->lfoPhase >= 1.0)
+	{
+		voice->lfoPhase -= std::floor(voice->lfoPhase);
+	}
+	// CHIP LFO is a 128-step triangle wave (GX/Kega); SUPERNOVA a sine.
+	const double lfoPh = supernova ? voice->lfoPhase
+		: std::floor(voice->lfoPhase * 128.0) / 128.0;
+	const double lfoSine = supernova ? sineValue(lfoPh, true)
+		: (lfoPh < 0.5 ? (lfoPh * 4.0 - 1.0) : (3.0 - lfoPh * 4.0));
+	const double lfoFreqMul = std::pow(2.0, voice->lfoPmsCents * lfoSine / 1200.0);
+
+	// GX feedback: pm = (prev1+prev2) >> (10-fb) in 10-bit phase units
+	// -> cycles = avg * 2^(fb-7) (fb 7 = full 1.0 cycle, fb 0 ~ none)
+	const double fbMod = (voice->fbPrev + voice->fbPrev2) * 0.5 * std::pow(2.0, voice->feedback - 7);
+	const double o1 = opOutput(voice, 0, fbMod, supernova);
+	double o2 = 0.0, o3 = 0.0, o4 = 0.0, out = 0.0;
+
+	// Routing follows the YM2612 algorithm diagrams (MAME setup_connection):
+	// operators are OP1..OP4; OP4 is the final carrier in algorithms 0-3.
+	switch (voice->algorithm)
+	{
+	case 0: // 1 -> 2 -> 3 -> 4
+		o2 = opOutput(voice, 1, o1, supernova);
+		o3 = opOutput(voice, 2, o2, supernova);
+		o4 = opOutput(voice, 3, o3, supernova);
+		out = o4;
+		break;
+	case 1: // (1 -> 2) + (1 -> 3 -> 4)
+		o2 = opOutput(voice, 1, o1, supernova);
+		o3 = opOutput(voice, 2, o1, supernova);
+		o4 = opOutput(voice, 3, o3, supernova);
+		out = o2 + o4;
+		break;
+	case 2: // 2 -> 3 -> 4 with 1 feeding 4; OP4 only audible
+		o2 = opOutput(voice, 1, 0.0, supernova);
+		o3 = opOutput(voice, 2, o2, supernova);
+		o4 = opOutput(voice, 3, o1 + o3, supernova);
+		out = o4;
+		break;
+	case 3: // (1 -> 2) + 3 feeding 4; OP4 only audible
+		o2 = opOutput(voice, 1, o1, supernova);
+		o3 = opOutput(voice, 2, 0.0, supernova);
+		o4 = opOutput(voice, 3, o2 + o3, supernova);
+		out = o4;
+		break;
+	case 4: // (1 -> 2) + (3 -> 4)
+		o2 = opOutput(voice, 1, o1, supernova);
+		o3 = opOutput(voice, 2, 0.0, supernova);
+		o4 = opOutput(voice, 3, o3, supernova);
+		out = o2 + o4;
+		break;
+	case 5: // 1 and 3 both modulate carriers 2 and 4
+		o3 = opOutput(voice, 2, o1, supernova);
+		o2 = opOutput(voice, 1, o1 + o3, supernova);
+		o4 = opOutput(voice, 3, o1 + o3, supernova);
+		out = o2 + o4;
+		break;
+	case 6: // 1 -> 2, plus pure carriers 3 and 4
+		o2 = opOutput(voice, 1, o1, supernova);
+		o3 = opOutput(voice, 2, 0.0, supernova);
+		o4 = opOutput(voice, 3, 0.0, supernova);
+		out = o2 + o3 + o4;
+		break;
+	default: // 7: all four operators summed (additive)
+		o2 = opOutput(voice, 1, 0.0, supernova);
+		o3 = opOutput(voice, 2, 0.0, supernova);
+		o4 = opOutput(voice, 3, 0.0, supernova);
+		out = o1 + o2 + o3 + o4;
+		break;
+	}
+
+	voice->fbPrev2 = voice->fbPrev;
+	voice->fbPrev = o1;
+	for (int op = 0; op < 4; ++op)
+	{
+		voice->phase[op] += voice->opFreq[op] * dt * lfoFreqMul;
+		if (voice->phase[op] >= 1.0)
+		{
+			voice->phase[op] -= std::floor(voice->phase[op]);
+		}
+	}
+
+	double sample = out * voice->outNorm;
+	// LFO amplitude modulation (both modes; depth 0 = off)
+	sample *= std::pow(10.0, -voice->lfoAmsDb * (0.5 - 0.5 * lfoSine) / 20.0);
+	if (!supernova)
+	{
+		// CHIP mode: 9-bit DAC quantization + low-volume crossover crush
+		const double mag = std::abs(sample);
+		sample = std::round(sample * 255.0) / 255.0;
+		if (mag < 0.0625)
+		{
+			sample *= 0.7;
+		}
+		sample = std::clamp(sample, -1.0, 1.0);
+	}
+	return sample;
+}
+
+double GenesisInstrument::renderPsgSample(GenesisInstrument::Voice * voice, double dt, bool supernova)
+{
+	if (voice->done)
+	{
+		return 0.0;
+	}
+	double out = 0.0;
+	if (voice->noise)
+	{
+		voice->noisePhase += voice->noiseClockFreq * dt;
+		while (voice->noisePhase >= 1.0)
+		{
+			voice->noisePhase -= 1.0;
+			uint32_t r = voice->noiseReg;
+			bool fb;
+			if (m_noiseMode.value() == 0)
+			{
+				// Genesis white noise: parity of bits 0 and 3 (16-bit LFSR)
+				uint32_t v = r & 0x0009u;
+				v ^= v >> 8;
+				v ^= v >> 4;
+				v ^= v >> 2;
+				v ^= v >> 1;
+				fb = (v & 1u) != 0;
+			}
+			else
+			{
+				fb = (r & 1u) != 0;
+			}
+			voice->noiseReg = (r >> 1) | (fb ? 0x8000u : 0u);
+		}
+		out = (voice->noiseReg & 1u) ? 1.0 : -1.0;
+		out *= m_psgNoiseLevel.value();
+	}
+	else
+	{
+		voice->psgPhase += voice->psgFreq * dt;
+		if (voice->psgPhase >= 1.0)
+		{
+			voice->psgPhase -= std::floor(voice->psgPhase);
+		}
+		out = (voice->psgPhase < 0.5 ? 1.0 : -1.0) * m_psgSquareLevel.value();
+	}
+
+	// Click-free gate (the real PSG keys instantly; we soften only the edges)
+	if (voice->released)
+	{
+		voice->gateEnv = std::max(0.0, voice->gateEnv - dt * 100.0);
+		if (voice->gateEnv <= 0.0)
+		{
+			voice->done = true;
+			return 0.0;
+		}
+	}
+	else
+	{
+		voice->gateEnv = std::min(1.0, voice->gateEnv + dt * 200.0);
+	}
+
+	double sample = out * voice->gateEnv * 0.5;
+	if (!supernova)
+	{
+		sample = std::round(sample * 255.0) / 255.0;
+		sample = std::clamp(sample, -1.0, 1.0);
+	}
+	return sample;
+}
+
+double GenesisInstrument::renderVoice(GenesisInstrument::Voice * voice, double dt)
+{
+	return voice->psg ? renderPsgSample(voice, dt, voice->supernatural)
+	                  : renderFmSample(voice, dt, voice->supernatural);
+}
+
+void GenesisInstrument::playNote(NotePlayHandle * note, SampleFrame * workingBuffer)
+{
+	if (!note->m_pluginData)
+	{
+		note->m_pluginData = createVoice(note);
+	}
+	auto * voice = static_cast<GenesisInstrument::Voice *>(note->m_pluginData);
+	if (voice->stolen || voice->done)
+	{
+		return;
+	}
+
+	if (note->isReleased() && !voice->released)
+	{
+		voice->released = true;
+		if (!voice->psg)
+		{
+			for (int op = 0; op < 4; ++op)
+			{
+				if (voice->envStage[op] < 3)
+				{
+					voice->envStage[op] = 3;
+				}
+			}
+		}
+	}
+
+	const f_cnt_t frames = note->framesLeftForCurrentPeriod();
+	const f_cnt_t offset = note->noteOffset();
+	const double sampleRate = getSampleRate();
+	// SUPERNOVA renders 4x oversampled and averages back down (uncapped mode)
+	const int subSteps = voice->supernatural ? 4 : 1;
+	const double dt = 1.0 / (sampleRate * subSteps);
+	const double master = m_masterVolume.value();
+	const double panL = voice->pan < 0 ? 1.0 : 1.0 - voice->pan * 0.4;
+	const double panR = voice->pan > 0 ? 1.0 : 1.0 + voice->pan * 0.4;
+	const double gain = voice->gain * master;
+
+	for (f_cnt_t frame = offset; frame < frames + offset; ++frame)
+	{
+		double sample = 0.0;
+		if (!voice->supernatural && !voice->psg)
+		{
+			// CHIP FM: render at the chip's internal 53.333 kHz and
+			// linearly interpolate to the host rate (Kega Fusion
+			// SuperHQ-style processing).
+			if (!voice->chipInit)
+			{
+				voice->chipCur = renderVoice(voice, 1.0 / 53333.0);
+				voice->chipPrev = voice->chipCur;
+				voice->chipFrac = 0.0;
+				voice->chipInit = true;
+			}
+			voice->chipFrac += 53333.0 / sampleRate;
+			while (voice->chipFrac >= 1.0)
+			{
+				voice->chipFrac -= 1.0;
+				voice->chipPrev = voice->chipCur;
+				voice->chipCur = renderVoice(voice, 1.0 / 53333.0);
+			}
+			sample = (voice->chipPrev + (voice->chipCur - voice->chipPrev) * voice->chipFrac) * gain;
+		}
+		else
+		{
+			for (int sub = 0; sub < subSteps; ++sub)
+			{
+				sample += renderVoice(voice, dt);
+			}
+			sample = sample / subSteps * gain;
+		}
+		workingBuffer[frame] += SampleFrame(static_cast<sample_t>(sample * panL),
+		                                    static_cast<sample_t>(sample * panR));
+	}
+}
+
+void GenesisInstrument::deleteNotePluginData(NotePlayHandle * note)
+{
+	auto * voice = static_cast<GenesisInstrument::Voice *>(note->m_pluginData);
+	freeVoice(voice);
+	delete voice;
+}
+
+float GenesisInstrument::desiredReleaseTimeMs() const
+{
+	double seconds = 0.05;
+	for (int op = 0; op < 4; ++op)
+	{
+		seconds = std::max(seconds, rateToSeconds(m_env[op][3].value(), 0.006));
+	}
+	return static_cast<float>(std::clamp(seconds * 1000.0, 20.0, 4000.0));
+}
+
+void GenesisInstrument::saveSettings(QDomDocument & doc, QDomElement & element)
+{
+	element.setAttribute("version", "1");
+	m_quality.saveSettings(doc, element, "quality");
+	m_channelMode.saveSettings(doc, element, "channelMode");
+	m_algorithm.saveSettings(doc, element, "algorithm");
+	m_feedback.saveSettings(doc, element, "feedback");
+	m_lfoSpeed.saveSettings(doc, element, "lfoSpeed");
+	m_lfoAms.saveSettings(doc, element, "lfoAms");
+	m_lfoPms.saveSettings(doc, element, "lfoPms");
+	m_preset.saveSettings(doc, element, "preset");
+	for (int i = 0; i < 4; ++i)
+	{
+		m_tl[i].saveSettings(doc, element, QStringLiteral("tl%1").arg(i));
+		m_ratio[i].saveSettings(doc, element, QStringLiteral("ratio%1").arg(i));
+		m_detune[i].saveSettings(doc, element, QStringLiteral("detune%1").arg(i));
+		const char * names[4] = {"ar", "dr", "sl", "rr"};
+		for (int j = 0; j < 4; ++j)
+		{
+			m_env[i][j].saveSettings(doc, element, QStringLiteral("env%1%2").arg(i).arg(names[j]));
+		}
+	}
+	m_psgSquareLevel.saveSettings(doc, element, "psgSquare");
+	m_psgNoiseLevel.saveSettings(doc, element, "psgNoise");
+	m_noiseMode.saveSettings(doc, element, "noiseMode");
+	for (int i = 0; i < 4; ++i)
+	{
+		m_rs[i].saveSettings(doc, element, QStringLiteral("rs%1").arg(i));
+		m_d2r[i].saveSettings(doc, element, QStringLiteral("d2r%1").arg(i));
+	}
+	m_masterVolume.saveSettings(doc, element, "masterVolume");
+	m_masterTune.saveSettings(doc, element, "masterTune");
+}
+
+void GenesisInstrument::loadSettings(const QDomElement & element)
+{
+	m_quality.loadSettings(element, "quality");
+	m_channelMode.loadSettings(element, "channelMode");
+	m_algorithm.loadSettings(element, "algorithm");
+	m_feedback.loadSettings(element, "feedback");
+	m_lfoSpeed.loadSettings(element, "lfoSpeed");
+	m_lfoAms.loadSettings(element, "lfoAms");
+	m_lfoPms.loadSettings(element, "lfoPms");
+	m_preset.loadSettings(element, "preset");
+	for (int i = 0; i < 4; ++i)
+	{
+		m_tl[i].loadSettings(element, QStringLiteral("tl%1").arg(i));
+		m_ratio[i].loadSettings(element, QStringLiteral("ratio%1").arg(i));
+		m_detune[i].loadSettings(element, QStringLiteral("detune%1").arg(i));
+		const char * names[4] = {"ar", "dr", "sl", "rr"};
+		for (int j = 0; j < 4; ++j)
+		{
+			m_env[i][j].loadSettings(element, QStringLiteral("env%1%2").arg(i).arg(names[j]));
+		}
+	}
+	m_psgSquareLevel.loadSettings(element, "psgSquare");
+	m_psgNoiseLevel.loadSettings(element, "psgNoise");
+	m_noiseMode.loadSettings(element, "noiseMode");
+	for (int i = 0; i < 4; ++i)
+	{
+		m_rs[i].loadSettings(element, QStringLiteral("rs%1").arg(i));
+		m_d2r[i].loadSettings(element, QStringLiteral("d2r%1").arg(i));
+	}
+	m_masterVolume.loadSettings(element, "masterVolume");
+	m_masterTune.loadSettings(element, "masterTune");
+}
+
+QString GenesisInstrument::nodeName() const
+{
+	return genesisinstrument_plugin_descriptor.name;
+}
+
+gui::PluginView * GenesisInstrument::instantiateView(QWidget * parent)
+{
+	return new gui::GenesisInstrumentView(this, parent);
+}
+
+namespace gui
+{
+
+namespace
+{
+
+struct Preset
+{
+	const char * name;
+	int algorithm;
+	int feedback;
+	int tl[4];
+	float ratio[4];
+	int detune[4];
+	int env[4][4]; // AR, DR, SL, RR per operator
+	int channelMode = 0; // 0 auto, 1 FM only, 2 PSG only
+	float psgSquare = 0.f;
+	float psgNoise = 0.f;
+	int lfoSpeed = 0;
+	int lfoAms = 0;
+	int lfoPms = 0;
+	int rs[4] = {0, 0, 0, 0};
+	int d2r[4] = {0, 0, 0, 0};
+};
+
+const Preset kPresets[] = {
+	{"Custom", 4, 1, {55, 18, 70, 8}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 20, 3, 16}, {31, 24, 0, 18}, {31, 16, 8, 16}, {31, 26, 0, 18}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Acoustic Piano", 2, 2, {38, 16, 55, 7}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 16, 9, 12}, {31, 20, 7, 14}, {31, 13, 13, 12}, {31, 22, 5, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Bright Piano", 2, 3, {35, 15, 50, 5}, {1, 1, 1, 1}, {0, 0, 1, 0},
+	 {{31, 14, 8, 12}, {31, 18, 6, 14}, {31, 12, 12, 12}, {31, 20, 4, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Rock Piano", 2, 4, {28, 12, 40, 3}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 16, 7, 12}, {31, 20, 6, 14}, {31, 15, 11, 12}, {31, 24, 4, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Honky-tonk Piano", 2, 2, {30, 20, 38, 15}, {1, 1, 1, 1}, {0, 1, 0, -1},
+	 {{31, 15, 9, 12}, {31, 18, 8, 14}, {31, 14, 12, 12}, {31, 18, 8, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Electric FM Piano 1", 4, 1, {55, 18, 70, 8}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 20, 3, 16}, {31, 24, 0, 18}, {31, 16, 8, 16}, {31, 26, 0, 18}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Electric FM Piano 2", 5, 2, {48, 22, 62, 10}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 18, 4, 16}, {31, 22, 1, 18}, {31, 15, 9, 16}, {31, 24, 1, 18}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Harpsichord", 2, 3, {30, 25, 50, 12}, {1, 2, 3, 4}, {0, 0, 0, 0},
+	 {{31, 20, 9, 10}, {31, 22, 10, 10}, {31, 18, 12, 10}, {31, 24, 9, 10}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Clavinet", 0, 4, {28, 15, 35, 6}, {1, 2, 1, 2}, {0, 0, 0, 0},
+	 {{31, 18, 8, 10}, {31, 20, 8, 10}, {31, 18, 9, 10}, {31, 22, 7, 10}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Celesta", 3, 5, {16, 26, 36, 8}, {1, 2, 3, 4}, {0, 0, 0, 0},
+	 {{31, 11, 10, 24}, {31, 13, 11, 24}, {31, 11, 12, 24}, {31, 15, 9, 26}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Glockenspiel", 3, 6, {12, 20, 30, 6}, {1, 3, 4, 6}, {0, 0, 0, 0},
+	 {{31, 10, 11, 24}, {31, 12, 12, 24}, {31, 10, 12, 24}, {31, 13, 11, 26}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Music Box", 0, 7, {14, 24, 34, 6}, {1, 2, 3.5, 1}, {0, 1, 0, 0},
+	 {{31, 12, 10, 20}, {31, 11, 11, 20}, {31, 14, 12, 20}, {31, 10, 9, 22}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Vibraphone", 6, 1, {55, 35, 60, 20}, {1, 1, 1, 1}, {0, 1, 0, 0},
+	 {{31, 10, 12, 8}, {31, 12, 12, 8}, {31, 10, 13, 8}, {31, 14, 10, 8}},
+	 0, 0.0f, 0.0f, 2, 2, 0},
+	{"Marimba", 2, 3, {35, 25, 45, 10}, {1, 2, 3, 4}, {0, 0, 0, 0},
+	 {{31, 18, 10, 12}, {31, 20, 12, 12}, {31, 16, 12, 12}, {31, 22, 8, 12}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Xylophone", 6, 4, {25, 35, 45, 18}, {1, 3, 4, 8}, {0, 0, 0, 0},
+	 {{31, 14, 12, 6}, {31, 16, 13, 6}, {31, 14, 13, 6}, {31, 18, 12, 6}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"T. Bell Synth", 0, 7, {12, 20, 30, 5}, {1, 2.5, 4, 6}, {0, 1, 0, 0},
+	 {{31, 9, 11, 22}, {31, 11, 12, 22}, {31, 10, 12, 22}, {31, 13, 10, 24}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Dulcimer / Santur", 2, 3, {32, 24, 42, 12}, {1, 2, 3, 5}, {0, 0, 0, 0},
+	 {{31, 12, 11, 8}, {31, 14, 12, 8}, {31, 12, 12, 8}, {31, 16, 10, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Ristar Organ", 6, 0, {42, 12, 48, 14}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 28, 0, 12}, {31, 28, 0, 12}, {31, 28, 0, 12}, {31, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Percussive Organ", 6, 0, {40, 10, 45, 12}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 28, 0, 11}, {31, 30, 0, 11}, {31, 28, 0, 11}, {31, 30, 0, 11}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Rock Organ", 6, 2, {35, 8, 40, 8}, {1, 1, 1, 1}, {0, 1, 0, 0},
+	 {{31, 28, 0, 10}, {31, 28, 0, 10}, {31, 28, 0, 10}, {31, 28, 0, 10}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Church Organ", 7, 0, {45, 20, 50, 25}, {1, 1, 2, 1}, {0, 0, 1, 0},
+	 {{24, 28, 0, 16}, {24, 28, 0, 16}, {24, 28, 0, 16}, {24, 28, 0, 16}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Reed Organ", 7, 0, {40, 18, 45, 16}, {1, 1, 1, 1}, {0, 1, 0, -1},
+	 {{26, 28, 0, 14}, {26, 28, 0, 14}, {26, 28, 0, 14}, {26, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 1, 1, 1},
+	{"Accordion", 7, 1, {35, 15, 40, 12}, {1, 1, 1, 1}, {0, 2, 0, -2},
+	 {{24, 28, 0, 12}, {24, 28, 0, 12}, {24, 28, 0, 12}, {24, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 1, 2, 1},
+	{"Harmonica", 3, 6, {22, 10, 28, 4}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{25, 28, 0, 12}, {25, 28, 0, 12}, {25, 28, 0, 12}, {25, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 1, 1, 2},
+	{"Bandoneon", 7, 0, {38, 20, 42, 18}, {1, 1, 1, 1}, {0, 1, 0, 0},
+	 {{22, 28, 0, 16}, {22, 28, 0, 16}, {22, 28, 0, 16}, {22, 28, 0, 16}},
+	 0, 0.0f, 0.0f, 0, 1, 1},
+	{"Guitar (Nylon)", 3, 2, {38, 28, 48, 14}, {1, 2, 3, 4}, {0, 0, 0, 0},
+	 {{31, 16, 10, 12}, {31, 18, 11, 12}, {31, 15, 12, 12}, {31, 20, 9, 12}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Guitar (Steel)", 2, 4, {32, 22, 42, 10}, {1, 2, 3, 4}, {0, 0, 0, 0},
+	 {{31, 14, 10, 10}, {31, 16, 11, 10}, {31, 13, 12, 10}, {31, 18, 9, 10}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Guitar (Jazz)", 2, 2, {40, 30, 50, 16}, {1, 1, 2, 3}, {0, 0, 0, 0},
+	 {{31, 18, 8, 14}, {31, 20, 9, 14}, {31, 17, 10, 14}, {31, 22, 7, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Guitar (Clean)", 2, 3, {35, 25, 45, 10}, {1, 2, 3, 4}, {0, 0, 0, 0},
+	 {{31, 16, 9, 12}, {31, 18, 10, 12}, {31, 15, 11, 12}, {31, 20, 8, 12}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Guitar (Muted)", 2, 5, {30, 22, 40, 12}, {1, 2, 3, 4}, {0, 0, 0, 0},
+	 {{31, 22, 13, 8}, {31, 24, 13, 8}, {31, 20, 14, 8}, {31, 26, 13, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Guitar (Overdriven)", 0, 7, {18, 8, 25, 2}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 28, 0, 10}, {31, 28, 0, 10}, {31, 28, 0, 10}, {31, 28, 0, 10}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Guitar (Distortion)", 0, 7, {12, 5, 18, 0}, {1, 1, 1, 1}, {0, 1, 0, 0},
+	 {{31, 28, 0, 8}, {31, 28, 0, 8}, {31, 28, 0, 8}, {31, 28, 0, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Guitar (Harmonics)", 0, 4, {50, 30, 127, 15}, {1, 4, 1, 2}, {0, 0, 0, 0},
+	 {{31, 12, 11, 8}, {31, 14, 12, 8}, {31, 31, 0, 8}, {31, 16, 10, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Acoustic Bass", 2, 4, {28, 12, 38, 4}, {1, 1, 1, 2}, {0, 0, 0, 0},
+	 {{31, 20, 5, 14}, {31, 22, 4, 14}, {31, 20, 7, 14}, {31, 24, 3, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Fingered Bass", 2, 5, {25, 8, 35, 0}, {1, 1, 1, 2}, {0, 0, 0, 0},
+	 {{31, 24, 0, 15}, {31, 26, 0, 15}, {31, 24, 0, 15}, {31, 28, 0, 15}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Picked Bass", 2, 6, {20, 6, 28, 0}, {1, 1, 1, 2}, {0, 0, 0, 0},
+	 {{31, 18, 4, 10}, {31, 20, 3, 10}, {31, 18, 6, 10}, {31, 22, 2, 10}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Fretless Bass", 3, 3, {30, 14, 40, 6}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 22, 1, 18}, {31, 24, 0, 18}, {31, 22, 3, 18}, {31, 26, 0, 18}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Slap Bass 1", 0, 7, {15, 5, 25, 0}, {1, 1, 2, 3}, {0, 1, 0, 0},
+	 {{31, 20, 7, 8}, {31, 22, 6, 8}, {31, 18, 9, 8}, {31, 24, 5, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Slap Bass 2", 0, 7, {15, 5, 25, 0}, {1, 1, 2, 3}, {0, 1, 0, 0},
+	 {{31, 20, 7, 8}, {31, 22, 6, 8}, {31, 18, 9, 8}, {31, 24, 5, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Synth Bass 1", 2, 6, {20, 10, 25, 2}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 28, 0, 16}, {31, 28, 0, 16}, {31, 28, 0, 16}, {31, 28, 0, 16}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Synth Bass 2", 2, 7, {15, 8, 20, 0}, {1, 1, 1, 1}, {0, -1, 0, 1},
+	 {{31, 28, 0, 14}, {31, 28, 0, 14}, {31, 28, 0, 14}, {31, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Violin", 3, 4, {30, 15, 35, 5}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{24, 28, 0, 14}, {24, 28, 0, 14}, {24, 28, 0, 14}, {24, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Viola", 3, 4, {32, 16, 38, 6}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{22, 28, 0, 14}, {22, 28, 0, 14}, {22, 28, 0, 14}, {22, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Cello", 3, 4, {28, 14, 32, 4}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{22, 28, 0, 16}, {22, 28, 0, 16}, {22, 28, 0, 16}, {22, 28, 0, 16}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Contrabass", 3, 4, {25, 12, 30, 3}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{22, 26, 0, 18}, {22, 26, 0, 18}, {22, 26, 0, 18}, {22, 26, 0, 18}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Tremolo Strings", 7, 0, {55, 28, 50, 22}, {1, 1, 1, 1}, {0, 1, 0, -1},
+	 {{20, 28, 0, 14}, {20, 28, 0, 14}, {20, 28, 0, 14}, {20, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 2, 2, 1},
+	{"Pizzicato Strings", 0, 3, {35, 20, 40, 10}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 16, 11, 10}, {31, 18, 11, 10}, {31, 16, 12, 10}, {31, 20, 10, 10}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Harp", 1, 2, {45, 25, 50, 12}, {1, 2, 3, 4}, {0, 0, 0, 0},
+	 {{31, 8, 13, 6}, {31, 10, 13, 6}, {31, 8, 14, 6}, {31, 12, 12, 6}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Timpani", 2, 4, {30, 20, 35, 5}, {1, 1.5, 2, 3}, {0, 0, 0, 0},
+	 {{31, 14, 8, 10}, {31, 16, 9, 10}, {31, 14, 9, 10}, {31, 18, 7, 10}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"String Essemble", 7, 0, {60, 30, 55, 25}, {1, 1, 1, 1}, {0, 1, 0, -1},
+	 {{18, 26, 0, 14}, {18, 26, 0, 14}, {18, 26, 0, 14}, {18, 26, 0, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Slow Strings", 3, 2, {60, 32, 58, 28}, {1, 1, 1, 1}, {0, 1, 0, -1},
+	 {{12, 26, 0, 18}, {12, 26, 0, 18}, {12, 26, 0, 18}, {12, 26, 0, 18}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Synth Strings", 7, 0, {60, 30, 55, 25}, {1, 1, 1, 1}, {0, 1, 0, -1},
+	 {{18, 26, 0, 14}, {18, 26, 0, 14}, {18, 26, 0, 14}, {18, 26, 0, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Synth Strings 2", 3, 3, {28, 16, 34, 8}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{20, 28, 0, 14}, {20, 28, 0, 14}, {20, 28, 0, 14}, {20, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Choir Aahs", 4, 0, {85, 25, 90, 20}, {1, 1, 1, 1}, {0, 1, 0, 1},
+	 {{16, 24, 0, 12}, {16, 24, 0, 12}, {16, 24, 0, 12}, {16, 24, 0, 12}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Voice Oohs", 4, 0, {80, 28, 85, 24}, {1, 1, 1, 1}, {0, 1, 0, 0},
+	 {{14, 26, 0, 16}, {14, 26, 0, 16}, {14, 26, 0, 16}, {14, 26, 0, 16}},
+	 0, 0.0f, 0.0f, 0, 1, 1},
+	{"Synth Voices", 4, 0, {85, 25, 90, 20}, {1, 1, 1, 1}, {0, 1, 0, 1},
+	 {{16, 24, 0, 12}, {16, 24, 0, 12}, {16, 24, 0, 12}, {16, 24, 0, 12}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Orchestra Hit", 3, 7, {18, 10, 22, 3}, {1, 1, 2, 3}, {0, 0, 0, 0},
+	 {{31, 18, 8, 8}, {31, 20, 7, 8}, {31, 18, 9, 8}, {31, 22, 6, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Trumpet", 5, 7, {25, 10, 30, 2}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{28, 28, 0, 14}, {28, 28, 0, 14}, {28, 28, 0, 14}, {28, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Trombone", 5, 7, {24, 12, 28, 4}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{26, 28, 0, 14}, {26, 28, 0, 14}, {26, 28, 0, 14}, {26, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Tuba", 5, 7, {22, 10, 26, 3}, {1, 1, 1, 0.5}, {0, 0, 0, 0},
+	 {{24, 28, 0, 16}, {24, 28, 0, 16}, {24, 28, 0, 16}, {24, 28, 0, 16}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Muted Trumpet", 5, 3, {30, 16, 36, 8}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{28, 26, 0, 12}, {28, 26, 0, 12}, {28, 26, 0, 12}, {28, 26, 0, 12}},
+	 0, 0.0f, 0.0f, 0, 0, 1},
+	{"French Horn", 5, 4, {26, 12, 30, 5}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{22, 28, 0, 16}, {22, 28, 0, 16}, {22, 28, 0, 16}, {22, 28, 0, 16}},
+	 0, 0.0f, 0.0f, 0, 0, 1},
+	{"Brass 1", 5, 7, {25, 10, 30, 2}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{28, 28, 0, 14}, {28, 28, 0, 14}, {28, 28, 0, 14}, {28, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Synth Brass 1", 5, 7, {25, 10, 30, 2}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{28, 28, 0, 14}, {28, 28, 0, 14}, {28, 28, 0, 14}, {28, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Synth Brass 2", 5, 7, {25, 10, 30, 2}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{28, 28, 0, 14}, {28, 28, 0, 14}, {28, 28, 0, 14}, {28, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Soprano Sax", 3, 6, {25, 12, 30, 4}, {1, 1, 1, 2}, {0, 0, 0, 0},
+	 {{26, 28, 0, 12}, {26, 28, 0, 12}, {26, 28, 0, 12}, {26, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 1, 1, 2},
+	{"Alto Sax", 3, 6, {24, 12, 28, 4}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{26, 28, 0, 12}, {26, 28, 0, 12}, {26, 28, 0, 12}, {26, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 1, 1, 2},
+	{"Tenor Sax", 3, 6, {23, 11, 27, 4}, {1, 1, 1, 2}, {0, 0, 0, 0},
+	 {{24, 28, 0, 12}, {24, 28, 0, 12}, {24, 28, 0, 12}, {24, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 1, 1, 2},
+	{"Baritone Sax", 3, 6, {22, 11, 26, 3}, {1, 1, 1, 0.5}, {0, 0, 0, 0},
+	 {{24, 28, 0, 12}, {24, 28, 0, 12}, {24, 28, 0, 12}, {24, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 1, 1, 2},
+	{"Oboe", 2, 3, {30, 16, 36, 8}, {1, 3, 1, 2}, {0, 0, 0, 0},
+	 {{25, 28, 0, 12}, {25, 28, 0, 12}, {25, 28, 0, 12}, {25, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"English Horn", 2, 3, {32, 18, 38, 10}, {1, 3, 1, 1}, {0, 0, 0, 0},
+	 {{25, 28, 0, 12}, {25, 28, 0, 12}, {25, 28, 0, 12}, {25, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Bassoon", 2, 3, {28, 14, 34, 6}, {1, 2, 1, 2}, {0, 0, 0, 0},
+	 {{25, 28, 0, 12}, {25, 28, 0, 12}, {25, 28, 0, 12}, {25, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 1, 0, 1},
+	{"Clarinet", 2, 3, {40, 20, 127, 8}, {1, 3, 1, 1}, {0, 0, 0, 0},
+	 {{25, 28, 0, 12}, {25, 28, 0, 12}, {25, 28, 0, 12}, {25, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 1, 0, 1},
+	{"Piccolo", 4, 0, {127, 127, 127, 12}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{20, 28, 0, 16}, {20, 28, 0, 16}, {20, 28, 0, 16}, {20, 28, 0, 16}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Flute", 4, 0, {127, 10, 127, 127}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{20, 28, 0, 16}, {20, 28, 0, 16}, {20, 28, 0, 16}, {20, 28, 0, 16}},
+	 0, 0.0f, 0.0f, 1, 0, 3},
+	{"Recorder", 4, 0, {127, 12, 127, 127}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{22, 28, 0, 14}, {22, 28, 0, 14}, {22, 28, 0, 14}, {22, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Pan Flute", 4, 0, {127, 12, 127, 127}, {1, 1, 1, 1}, {0, 0, 0, 1},
+	 {{20, 28, 0, 16}, {20, 28, 0, 16}, {20, 28, 0, 16}, {20, 28, 0, 16}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Bottle Blow", 4, 0, {127, 10, 127, 127}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{18, 28, 0, 18}, {18, 28, 0, 18}, {18, 28, 0, 18}, {18, 28, 0, 18}},
+	 0, 0.0f, 0.0f, 2, 0, 3},
+	{"Shakuhachi", 4, 0, {90, 127, 127, 14}, {1, 1, 1, 1}, {0, 0, 1, 0},
+	 {{18, 28, 0, 16}, {18, 28, 0, 16}, {18, 28, 0, 16}, {18, 28, 0, 16}},
+	 0, 0.0f, 0.0f, 1, 0, 3},
+	{"Whistle", 4, 0, {127, 127, 127, 10}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{16, 28, 0, 20}, {16, 28, 0, 20}, {16, 28, 0, 20}, {16, 28, 0, 20}},
+	 0, 0.0f, 0.0f, 2, 0, 4},
+	{"Ocarina", 4, 0, {127, 12, 127, 127}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{18, 28, 0, 16}, {18, 28, 0, 16}, {18, 28, 0, 16}, {18, 28, 0, 16}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Square Wave", 4, 0, {127, 127, 127, 127}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}},
+	 2, 0.9f, 0.0f, 0, 0, 0},
+	{"Saw Wave", 0, 7, {20, 10, 25, 3}, {1, 1, 1, 1}, {0, 1, 0, 0},
+	 {{31, 28, 0, 12}, {31, 28, 0, 12}, {31, 28, 0, 12}, {31, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Calliope", 7, 0, {58, 30, 55, 24}, {1, 1, 1, 1}, {0, 2, 0, -1},
+	 {{28, 28, 0, 12}, {28, 28, 0, 12}, {28, 28, 0, 12}, {28, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 1, 1, 1},
+	{"Chiffer Lead", 4, 0, {60, 127, 127, 12}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 22, 6, 10}, {31, 31, 0, 10}, {31, 31, 0, 10}, {31, 26, 4, 10}},
+	 0, 0.0f, 0.0f, 1, 0, 3},
+	{"Charang", 0, 7, {20, 10, 25, 3}, {1, 1, 1, 1}, {0, 1, 0, 0},
+	 {{31, 28, 0, 12}, {31, 28, 0, 12}, {31, 28, 0, 12}, {31, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Voice Lead", 4, 0, {85, 25, 90, 20}, {1, 1, 1, 1}, {0, 1, 0, 1},
+	 {{16, 24, 0, 12}, {16, 24, 0, 12}, {16, 24, 0, 12}, {16, 24, 0, 12}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"The Fifth Saw Lead", 0, 7, {20, 10, 25, 3}, {1, 1, 1.5, 1}, {0, 0, 0, 0},
+	 {{31, 28, 0, 12}, {31, 28, 0, 12}, {31, 28, 0, 12}, {31, 28, 0, 12}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Bass & Lead", 2, 6, {20, 10, 25, 2}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 28, 0, 16}, {31, 28, 0, 16}, {31, 28, 0, 16}, {31, 28, 0, 16}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Fantasia (New Age)", 7, 0, {58, 30, 55, 24}, {1, 1, 1, 1}, {0, 1, 0, -1},
+	 {{10, 26, 0, 20}, {10, 26, 0, 20}, {10, 26, 0, 20}, {10, 26, 0, 20}},
+	 0, 0.0f, 0.0f, 0, 1, 1},
+	{"Warm Pad", 7, 0, {65, 35, 60, 30}, {1, 1, 1, 1}, {0, 1, 0, -1},
+	 {{12, 26, 0, 20}, {12, 26, 0, 20}, {12, 26, 0, 20}, {12, 26, 0, 20}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Polysynth", 0, 3, {28, 16, 34, 8}, {1, 1, 1, 1}, {0, 1, 0, 0},
+	 {{20, 28, 0, 14}, {20, 28, 0, 14}, {20, 28, 0, 14}, {20, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Space Voice", 4, 0, {70, 40, 127, 28}, {1, 1, 1, 1}, {0, 1, 0, 1},
+	 {{14, 26, 0, 18}, {14, 26, 0, 18}, {14, 26, 0, 18}, {14, 26, 0, 18}},
+	 0, 0.0f, 0.0f, 0, 2, 2},
+	{"Bowed Pad", 0, 2, {32, 18, 38, 10}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{10, 28, 0, 20}, {10, 28, 0, 20}, {10, 28, 0, 20}, {10, 28, 0, 20}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Metal Pad", 2, 6, {30, 22, 38, 12}, {1, 2, 3, 4.5}, {0, 1, 0, -1},
+	 {{16, 24, 0, 14}, {16, 24, 0, 14}, {16, 24, 0, 14}, {16, 24, 0, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Halo Pad", 7, 0, {58, 30, 55, 24}, {1, 1, 2, 3}, {0, 1, 0, -1},
+	 {{12, 26, 0, 22}, {12, 26, 0, 22}, {12, 26, 0, 22}, {12, 26, 0, 22}},
+	 0, 0.0f, 0.0f, 0, 1, 1},
+	{"Sweep Pad", 2, 5, {32, 20, 40, 10}, {1, 2, 3, 4}, {0, 1, 0, -1},
+	 {{8, 16, 4, 16}, {8, 18, 5, 16}, {8, 16, 4, 16}, {8, 20, 3, 16}},
+	 0, 0.0f, 0.0f, 2, 1, 3},
+	{"Ice Rain", 0, 6, {14, 24, 34, 8}, {1, 2.5, 4, 6}, {0, 0, 0, 0},
+	 {{31, 10, 11, 20}, {31, 12, 12, 20}, {31, 10, 12, 20}, {31, 13, 11, 22}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Soundtrack", 7, 0, {58, 30, 55, 24}, {1, 1, 1, 1}, {0, 1, 0, -1},
+	 {{14, 26, 0, 20}, {14, 26, 0, 20}, {14, 26, 0, 20}, {14, 26, 0, 20}},
+	 0, 0.0f, 0.0f, 0, 1, 1},
+	{"Crystal", 0, 6, {16, 26, 36, 8}, {1, 3, 4.5, 6}, {0, 0, 0, 0},
+	 {{31, 10, 11, 20}, {31, 12, 12, 20}, {31, 11, 12, 20}, {31, 14, 11, 22}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Atmosphere", 7, 0, {58, 30, 55, 24}, {1, 1, 1, 1}, {0, 1, 0, -1},
+	 {{14, 26, 0, 20}, {14, 26, 0, 20}, {14, 26, 0, 20}, {14, 26, 0, 20}},
+	 0, 0.0f, 0.0f, 0, 1, 1},
+	{"Brightness", 7, 0, {58, 30, 55, 24}, {1, 1, 1, 1}, {0, 1, 0, -1},
+	 {{14, 26, 0, 20}, {14, 26, 0, 20}, {14, 26, 0, 20}, {14, 26, 0, 20}},
+	 0, 0.0f, 0.0f, 0, 1, 1},
+	{"Goblins", 7, 0, {58, 30, 55, 24}, {1, 1, 1, 1}, {0, 1, 0, -1},
+	 {{14, 26, 0, 20}, {14, 26, 0, 20}, {14, 26, 0, 20}, {14, 26, 0, 20}},
+	 0, 0.0f, 0.0f, 0, 1, 1},
+	{"Echo Drops", 0, 6, {14, 24, 34, 8}, {1, 2, 3, 5}, {0, 0, 0, 0},
+	 {{31, 11, 10, 20}, {31, 13, 11, 20}, {31, 11, 12, 20}, {31, 15, 10, 22}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Star Theme", 7, 0, {58, 30, 55, 24}, {1, 1, 1, 1}, {0, 1, 0, -1},
+	 {{14, 26, 0, 20}, {14, 26, 0, 20}, {14, 26, 0, 20}, {14, 26, 0, 20}},
+	 0, 0.0f, 0.0f, 0, 1, 1},
+	{"Sitar", 0, 7, {20, 30, 40, 8}, {1, 2, 3, 4}, {0, 1, 0, 0},
+	 {{31, 18, 6, 10}, {31, 16, 7, 10}, {31, 18, 6, 10}, {31, 20, 5, 10}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Banjo", 2, 4, {28, 22, 38, 12}, {1, 2, 3, 4}, {0, 0, 0, 0},
+	 {{31, 20, 10, 8}, {31, 22, 11, 8}, {31, 18, 12, 8}, {31, 24, 10, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Shamisen", 2, 5, {25, 20, 35, 10}, {1, 2, 3, 5}, {0, 0, 0, 0},
+	 {{31, 18, 9, 8}, {31, 20, 10, 8}, {31, 16, 11, 8}, {31, 22, 9, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Koto", 2, 3, {32, 24, 42, 12}, {1, 2, 3, 5}, {0, 0, 0, 0},
+	 {{31, 12, 11, 8}, {31, 14, 12, 8}, {31, 12, 12, 8}, {31, 16, 10, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Kalimba", 0, 5, {18, 26, 36, 8}, {1, 2, 3, 4}, {0, 0, 0, 0},
+	 {{31, 12, 10, 20}, {31, 14, 11, 20}, {31, 12, 11, 20}, {31, 16, 10, 22}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Bagpipe", 3, 5, {20, 10, 25, 3}, {1, 1, 1, 1}, {0, 1, 0, 0},
+	 {{28, 28, 0, 10}, {28, 28, 0, 10}, {28, 28, 0, 10}, {28, 28, 0, 10}},
+	 0, 0.0f, 0.0f, 0, 0, 1},
+	{"Fiddle", 3, 4, {30, 15, 35, 5}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{24, 28, 0, 14}, {24, 28, 0, 14}, {24, 28, 0, 14}, {24, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 1, 0, 2},
+	{"Shennai", 5, 7, {25, 10, 30, 2}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{28, 28, 0, 14}, {28, 28, 0, 14}, {28, 28, 0, 14}, {28, 28, 0, 14}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Tinkle Bell", 0, 6, {12, 20, 30, 6}, {1, 4, 6, 8}, {0, 0, 0, 0},
+	 {{31, 10, 11, 22}, {31, 12, 12, 22}, {31, 10, 12, 22}, {31, 13, 11, 24}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Agogo", 0, 5, {35, 25, 40, 10}, {1, 2.5, 4, 6}, {0, 0, 0, 0},
+	 {{31, 12, 10, 8}, {31, 14, 11, 8}, {31, 12, 11, 8}, {31, 16, 9, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Steel Drums", 0, 5, {35, 25, 40, 10}, {1, 2, 3, 4}, {0, 0, 0, 0},
+	 {{31, 12, 10, 8}, {31, 14, 11, 8}, {31, 12, 11, 8}, {31, 16, 9, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Woodblock", 3, 6, {10, 10, 15, 0}, {1, 2, 3, 4}, {0, 0, 0, 0},
+	 {{31, 24, 14, 20}, {31, 24, 14, 20}, {31, 26, 15, 20}, {31, 26, 15, 20}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Taiko Drum", 7, 0, {127, 127, 127, 2}, {1, 1, 1, 0.5}, {0, 0, 0, 0},
+	 {{31, 14, 11, 8}, {31, 14, 11, 8}, {31, 14, 11, 8}, {31, 16, 10, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Melodic Tom", 4, 5, {25, 18, 32, 8}, {1, 1.5, 2, 3}, {0, 0, 0, 0},
+	 {{31, 14, 9, 8}, {31, 16, 10, 8}, {31, 14, 10, 8}, {31, 18, 8, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Synth Drum", 2, 6, {20, 15, 25, 5}, {1, 1.5, 2, 3}, {0, 0, 0, 0},
+	 {{31, 16, 8, 8}, {31, 18, 9, 8}, {31, 16, 9, 8}, {31, 20, 7, 8}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Reversed Cymbal", 0, 7, {30, 40, 50, 10}, {1, 2, 3, 4}, {0, 0, 0, 0},
+	 {{8, 8, 13, 4}, {8, 10, 13, 4}, {8, 8, 14, 4}, {8, 12, 13, 4}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"PSG Noise", 4, 0, {127, 127, 127, 127}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}},
+	 2, 0.0f, 0.95f, 0, 0, 0},
+	{"Breath Noise", 4, 0, {127, 127, 127, 127}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}},
+	 2, 0.0f, 0.5f, 0, 0, 0},
+	{"Seashore", 4, 0, {127, 127, 127, 127}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}},
+	 2, 0.0f, 0.5f, 0, 0, 0},
+	{"Bird", 7, 0, {127, 127, 127, 14}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 18, 5, 20}, {31, 18, 5, 20}, {31, 18, 5, 20}, {31, 18, 5, 20}},
+	 0, 0.0f, 0.0f, 3, 0, 4},
+	{"Telephone", 0, 7, {30, 45, 60, 5}, {1, 2, 3.5, 1}, {0, 1, 0, 0},
+	 {{31, 12, 12, 6}, {31, 10, 13, 6}, {31, 14, 14, 6}, {31, 8, 10, 8}},
+	 0, 0.0f, 0.0f, 5, 3, 0},
+	{"Helicopter", 4, 0, {127, 127, 127, 127}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}},
+	 2, 0.5f, 0.8f, 0, 0, 0},
+	{"Audience Applausing", 4, 0, {127, 127, 127, 127}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}},
+	 2, 0.0f, 0.95f, 0, 0, 0},
+	{"Gun Shot", 4, 0, {127, 127, 127, 127}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}, {31, 31, 0, 31}},
+	 2, 0.0f, 0.95f, 0, 0, 0},
+	{"MD Star Light Chime", 4, 6, {35, 16, 41, 23}, {3, 1, 14, 4}, {3, 0, -3, -3},
+	 {{27, 4, 15, 31}, {31, 7, 15, 31}, {31, 7, 14, 31}, {31, 8, 15, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {1, 2, 1, 0}, {0, 0, 0, 0}},
+	{"Additive Chime A", 7, 0, {20, 35, 25, 40}, {1, 2, 3, 4}, {0, 1, 0, 0},
+	 {{31, 11, 11, 24}, {31, 12, 12, 24}, {31, 11, 11, 24}, {31, 12, 12, 24}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Additive Chime B", 7, 0, {35, 20, 40, 25}, {1, 3, 4, 6}, {0, 0, 1, 0},
+	 {{31, 12, 12, 24}, {31, 13, 12, 24}, {31, 11, 11, 24}, {31, 13, 11, 24}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Chimes A", 3, 6, {14, 24, 34, 8}, {1, 2, 4, 5}, {0, 0, 0, 0},
+	 {{31, 11, 10, 26}, {31, 13, 11, 26}, {31, 12, 12, 26}, {31, 16, 9, 28}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Chimes B", 3, 6, {12, 22, 32, 7}, {1, 2.5, 4, 6}, {0, 1, 0, 0},
+	 {{31, 12, 10, 26}, {31, 14, 11, 26}, {31, 12, 12, 26}, {31, 17, 9, 28}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Sonic 3 Chime", 0, 7, {12, 22, 32, 6}, {1, 1, 1, 2}, {0, 0, 0, 0},
+	 {{31, 10, 8, 26}, {31, 12, 10, 26}, {31, 14, 11, 26}, {31, 16, 7, 28}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Sand Hell Chime", 0, 7, {16, 26, 36, 12}, {1, 2, 3, 4}, {0, 2, 0, -1},
+	 {{31, 15, 8, 16}, {31, 17, 9, 16}, {31, 15, 9, 16}, {31, 19, 7, 18}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"They Came Chime", 0, 6, {13, 23, 33, 8}, {1, 2.5, 5, 7}, {0, -1, 0, 1},
+	 {{31, 11, 10, 20}, {31, 13, 11, 20}, {31, 11, 11, 20}, {31, 15, 10, 22}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Chimes 1", 3, 6, {13, 23, 32, 7}, {1, 2, 3, 5}, {0, 0, 0, 0},
+	 {{31, 10, 10, 26}, {31, 12, 11, 26}, {31, 11, 12, 26}, {31, 15, 9, 28}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Chimes 2", 0, 7, {10, 20, 30, 5}, {1, 3, 4, 7}, {0, 0, 0, 0},
+	 {{31, 9, 9, 26}, {31, 11, 10, 26}, {31, 10, 11, 26}, {31, 14, 8, 28}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Chimes 3", 7, 0, {18, 32, 24, 38}, {1, 2, 4, 6}, {0, 0, 0, 0},
+	 {{31, 12, 10, 22}, {31, 14, 11, 22}, {31, 12, 10, 22}, {31, 14, 11, 22}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Chimes 5", 3, 6, {15, 25, 35, 10}, {1, 2, 4, 6}, {0, 1, 0, -1},
+	 {{31, 13, 9, 22}, {31, 15, 10, 22}, {31, 13, 10, 22}, {31, 17, 8, 24}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Tinkle Bell-1", 0, 6, {12, 20, 30, 6}, {1, 4, 6, 8}, {0, 0, 0, 0},
+	 {{31, 10, 11, 24}, {31, 12, 12, 24}, {31, 10, 12, 24}, {31, 13, 11, 26}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"MD ShootinStar Piano", 2, 4, {32, 14, 48, 6}, {1, 1, 1, 1}, {0, 0, 1, 0},
+	 {{31, 12, 9, 10}, {31, 16, 7, 12}, {31, 11, 13, 10}, {31, 18, 5, 12}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"Star Light Zone DAC", 0, 7, {8, 20, 28, 5}, {1, 1, 1, 1}, {0, 1, 0, 0},
+	 {{31, 11, 7, 26}, {31, 13, 9, 26}, {31, 15, 10, 26}, {31, 17, 5, 28}},
+	 0, 0.0f, 0.0f, 0, 0, 0},
+	{"S1 GHZ V0", 0, 1, {36, 45, 19, 0}, {10, 0.5, 0.5, 0.5}, {0, -3, 3, 0},
+	 {{31, 18, 2, 31}, {31, 14, 2, 31}, {31, 10, 2, 31}, {31, 10, 2, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 1, 1}, {0, 4, 4, 3}},
+	{"S1 GHZ V1", 0, 4, {25, 55, 19, 0}, {6, 5, 0.5, 1}, {3, 3, 3, 3},
+	 {{31, 7, 2, 1}, {31, 6, 1, 1}, {31, 9, 1, 1}, {31, 6, 15, 17}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {3, 3, 2, 2}, {7, 6, 6, 8}},
+	{"S1 GHZ V2", 6, 6, {24, 0, 0, 0}, {15, 1, 1, 1}, {0, 0, 0, 0},
+	 {{31, 18, 15, 31}, {31, 17, 0, 31}, {31, 14, 1, 31}, {31, 0, 0, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {0, 10, 7, 9}},
+	{"S1 GHZ V3", 5, 7, {26, 0, 0, 0}, {1, 2, 2, 2}, {0, 0, 0, 0},
+	 {{20, 8, 1, 31}, {14, 5, 1, 31}, {12, 2, 1, 31}, {14, 5, 1, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 2, 0}, {0, 13, 13, 13}},
+	{"S1 GHZ V4", 4, 5, {22, 0, 23, 0}, {2, 8, 4, 4}, {-3, -3, 3, 3},
+	 {{31, 0, 0, 31}, {18, 10, 1, 31}, {31, 0, 0, 31}, {18, 10, 1, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {0, 0, 0, 0}},
+	{"S1 GHZ V5", 4, 5, {22, 0, 23, 0}, {4, 4, 4, 4}, {-3, -3, 3, 3},
+	 {{31, 0, 0, 31}, {18, 0, 3, 31}, {31, 0, 0, 31}, {31, 0, 3, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {0, 1, 0, 1}},
+	{"S1 GHZ V6", 4, 0, {35, 0, 35, 0}, {2, 2, 2, 2}, {-3, 0, 3, 3},
+	 {{18, 0, 0, 31}, {18, 8, 1, 31}, {18, 0, 0, 31}, {18, 8, 1, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {0, 8, 0, 8}},
+	{"S1 GHZ V7", 5, 7, {28, 0, 0, 0}, {1, 2, 2, 2}, {0, 0, 0, 0},
+	 {{16, 7, 2, 1}, {16, 8, 1, 15}, {16, 8, 1, 15}, {16, 8, 1, 15}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 1, 1, 1}, {1, 0, 0, 0}},
+	{"S1 GHZ V8", 4, 5, {22, 0, 23, 0}, {4, 4, 4, 4}, {-3, -3, 3, 3},
+	 {{31, 0, 0, 1}, {18, 7, 3, 17}, {31, 0, 0, 1}, {31, 7, 3, 17}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {0, 7, 0, 7}},
+	{"S1 LZ V0", 1, 6, {23, 50, 20, 0}, {4, 5, 0.5, 1}, {3, 3, 3, 3},
+	 {{31, 12, 2, 31}, {31, 7, 1, 31}, {31, 12, 1, 31}, {31, 9, 2, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {3, 3, 2, 2}, {7, 7, 7, 8}},
+	{"S1 LZ V1", 0, 3, {44, 34, 20, 0}, {7, 0.5, 0.5, 1}, {3, 3, 3, 3},
+	 {{30, 13, 11, 31}, {28, 6, 11, 31}, {28, 4, 3, 31}, {28, 1, 2, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {2, 3, 0, 2}, {8, 10, 3, 5}},
+	{"S1 LZ V2", 2, 7, {24, 40, 39, 0}, {1, 7, 1, 1}, {0, 0, 0, 0},
+	 {{14, 14, 1, 31}, {14, 14, 15, 31}, {13, 14, 1, 31}, {19, 3, 0, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {2, 2, 2, 1}, {0, 0, 0, 0}},
+	{"S1 LZ V3", 5, 7, {26, 18, 39, 0}, {1, 2, 2, 2}, {0, 0, 0, 0},
+	 {{20, 8, 1, 31}, {14, 5, 1, 31}, {12, 2, 1, 31}, {14, 5, 1, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 2, 0}, {0, 0, 0, 0}},
+	{"S1 LZ V4", 4, 7, {26, 0, 22, 0}, {1, 2, 0.5, 0.5}, {3, -1, -1, 3},
+	 {{18, 8, 1, 31}, {19, 0, 0, 31}, {18, 8, 1, 31}, {19, 0, 0, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {1, 1, 1, 1}, {4, 0, 4, 0}},
+	{"S1 MZ V0", 2, 4, {30, 24, 38, 1}, {10, 3, 5, 1}, {0, 1, 0, 1},
+	 {{3, 0, 1, 31}, {18, 19, 1, 31}, {18, 19, 0, 31}, {17, 0, 0, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {3, 2, 2, 1}},
+	{"S1 MZ V1", 2, 7, {33, 71, 49, 0}, {1, 12, 4, 1}, {-2, 3, 1, 3},
+	 {{28, 4, 1, 31}, {27, 9, 0, 31}, {28, 4, 0, 31}, {26, 3, 10, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {2, 3, 2, 3}, {3, 1, 3, 0}},
+	{"S1 MZ V2", 2, 7, {24, 40, 39, 0}, {1, 7, 1, 1}, {0, 0, 0, 0},
+	 {{14, 14, 1, 31}, {14, 14, 15, 31}, {13, 14, 1, 31}, {19, 3, 0, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {2, 2, 2, 1}, {0, 0, 0, 0}},
+	{"S1 MZ V3", 3, 4, {36, 38, 22, 0}, {12, 2, 0.5, 0.5}, {-3, 3, 0, 0},
+	 {{31, 4, 1, 31}, {24, 11, 1, 31}, {28, 4, 11, 31}, {31, 4, 11, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {1, 1, 3, 3}, {6, 12, 8, 8}},
+	{"S1 MZ V4", 2, 0, {45, 45, 47, 0}, {12, 2, 5, 1}, {3, 3, -1, -1},
+	 {{31, 15, 5, 31}, {24, 17, 0, 31}, {31, 14, 6, 31}, {31, 17, 0, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 2, 0, 2}, {14, 5, 8, 5}},
+	{"S1 SLZ Bass", 2, 7, {33, 71, 49, 0}, {1, 12, 4, 1}, {-2, 3, 1, 3},
+	 {{28, 4, 1, 31}, {27, 9, 0, 31}, {28, 4, 0, 31}, {26, 3, 10, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {2, 3, 2, 3}, {3, 1, 3, 0}},
+	{"S1 SLZ Pad", 4, 0, {35, 0, 35, 0}, {2, 2, 2, 2}, {-3, 0, 3, 3},
+	 {{31, 0, 0, 1}, {31, 0, 0, 15}, {31, 0, 0, 1}, {31, 0, 0, 15}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {0, 0, 0, 0}},
+	{"S1 SLZ Echo Lead", 2, 7, {24, 40, 39, 0}, {1, 7, 1, 1}, {0, 0, 0, 0},
+	 {{14, 14, 1, 31}, {14, 14, 15, 31}, {13, 14, 1, 31}, {19, 3, 0, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {2, 2, 2, 1}, {0, 0, 0, 0}},
+	{"S1 SLZ Lead", 4, 7, {30, 0, 30, 0}, {8, 4, 6, 3}, {3, -3, -3, 3},
+	 {{16, 2, 2, 31}, {16, 7, 2, 31}, {16, 4, 2, 31}, {16, 7, 2, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {3, 9, 3, 9}},
+	{"S1 SLZ Stab", 4, 6, {21, 5, 2, 10}, {6, 4, 15, 14}, {0, 0, 0, 0},
+	 {{31, 0, 0, 31}, {31, 0, 0, 31}, {31, 11, 15, 31}, {31, 11, 15, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {0, 0, 5, 8}},
+	{"S1 SYZ V0", 4, 7, {26, 0, 22, 0}, {1, 2, 0.5, 0.5}, {3, -1, -1, 3},
+	 {{18, 8, 1, 1}, {19, 0, 0, 15}, {18, 8, 1, 1}, {19, 0, 0, 15}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {1, 1, 1, 1}, {4, 0, 4, 0}},
+	{"S1 SYZ V1", 0, 3, {50, 34, 20, 0}, {7, 0.5, 0.5, 1}, {3, 3, 3, 3},
+	 {{30, 13, 11, 31}, {28, 6, 11, 31}, {28, 4, 3, 31}, {28, 1, 2, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {2, 3, 0, 2}, {8, 10, 3, 5}},
+	{"S1 SYZ V2", 5, 7, {23, 13, 12, 12}, {1, 2, 2, 2}, {0, 0, 0, 0},
+	 {{31, 7, 1, 31}, {16, 31, 0, 31}, {16, 31, 0, 31}, {16, 31, 0, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {0, 0, 0, 0}},
+	{"S1 SYZ V3", 4, 5, {22, 0, 23, 0}, {4, 4, 4, 4}, {-3, -3, 3, 3},
+	 {{31, 0, 0, 31}, {31, 0, 3, 31}, {31, 0, 0, 31}, {31, 0, 3, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {0, 1, 0, 1}},
+	{"S1 SYZ V4", 4, 0, {35, 0, 35, 0}, {7, 2, 7, 9}, {3, -3, -3, 0},
+	 {{31, 7, 1, 1}, {31, 10, 0, 15}, {31, 7, 1, 1}, {31, 13, 0, 15}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {0, 0, 0, 0}},
+	{"S1 SYZ V5", 2, 7, {24, 34, 24, 0}, {1, 1, 1, 2}, {0, 0, 0, 0},
+	 {{13, 9, 5, 31}, {7, 0, 0, 31}, {7, 0, 0, 31}, {18, 3, 2, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {2, 0, 0, 1}, {1, 2, 2, 0}},
+	{"S1 SBZ V0", 0, 1, {36, 45, 19, 0}, {10, 0.5, 0.5, 0.5}, {0, -3, 3, 0},
+	 {{31, 18, 2, 31}, {31, 14, 2, 31}, {31, 10, 2, 31}, {31, 10, 2, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 1, 1}, {0, 4, 4, 3}},
+	{"S1 SBZ V1", 4, 5, {22, 0, 23, 0}, {4, 4, 4, 4}, {-3, -3, 3, 3},
+	 {{31, 0, 0, 1}, {18, 4, 0, 17}, {31, 0, 0, 1}, {31, 4, 0, 17}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {0, 9, 0, 9}},
+	{"S1 SBZ V2", 5, 7, {26, 18, 39, 0}, {1, 2, 2, 2}, {0, 0, 0, 0},
+	 {{20, 8, 1, 31}, {14, 5, 1, 31}, {12, 2, 1, 31}, {14, 5, 1, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 2, 0}, {0, 8, 8, 8}},
+	{"S1 SBZ V3", 1, 5, {39, 39, 46, 0}, {6, 4, 1, 1}, {3, -3, -3, 3},
+	 {{4, 18, 5, 31}, {4, 14, 6, 31}, {5, 31, 0, 31}, {29, 31, 0, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {4, 6, 3, 1}},
+	{"S1 SBZ V4", 5, 7, {27, 0, 0, 27}, {1, 1, 1, 1}, {0, 0, 0, 0},
+	 {{14, 8, 1, 31}, {18, 8, 1, 31}, {20, 14, 1, 31}, {12, 3, 1, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {2, 1, 0, 1}, {0, 0, 0, 0}},
+	{"S1 SBZ V5", 0, 6, {20, 60, 20, 0}, {0.5, 0.5, 0.5, 0.5}, {3, 3, 3, 3},
+	 {{30, 14, 11, 31}, {24, 10, 11, 31}, {28, 4, 11, 31}, {28, 5, 11, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {2, 3, 3, 3}, {8, 8, 8, 8}},
+	{"S1 SBZ V6", 5, 7, {23, 13, 12, 12}, {1, 2, 0.5, 1}, {0, 0, 0, 0},
+	 {{31, 7, 1, 31}, {14, 31, 0, 31}, {14, 31, 0, 31}, {14, 31, 0, 31}},
+	 0, 0.0f, 0.0f, 0, 0, 0, {0, 0, 0, 0}, {0, 0, 0, 0}},
+};
+
+Knob * makeKnob(GenesisInstrumentView * view, Model * model, const QString & hint)
+{
+	auto * knob = new Knob(KnobType::Dark28, view);
+	knob->setHintText(hint, "");
+	knob->setModel(model);
+	return knob;
+}
+
+} // namespace
+
+GenesisInstrumentView::GenesisInstrumentView(Instrument * instrument, QWidget * parent) :
+	InstrumentView(instrument, parent),
+	m_synth(static_cast<GenesisInstrument *>(instrument))
+{
+	auto * layout = new QVBoxLayout(this);
+
+	auto * title = new QLabel(tr("Sega Genesis Chip — YM2612 FM + SN76489 PSG"), this);
+	title->setStyleSheet(QStringLiteral("font-weight: bold; font-size: 14px;"));
+	layout->addWidget(title);
+
+	auto * modeRow = new QHBoxLayout;
+	modeRow->addWidget(new QLabel(tr("Mode:"), this));
+	m_qualityCombo = new QComboBox(this);
+	m_qualityCombo->addItem(tr("CHIP (authentic limits)"));
+	m_qualityCombo->addItem(tr("SUPERNOVA (uncapped)"));
+	m_qualityCombo->setToolTip(tr("CHIP: quantized DAC/envelopes/tables, 6 FM + 4 PSG voices. "
+		"SUPERNOVA: oversampled full-precision rendering, extended ratios/detune, "
+		"uncapped polyphony."));
+	connect(m_qualityCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+		if (!m_syncing)
+		{
+			m_synth->m_quality.setValue(index);
+		}
+	});
+	modeRow->addWidget(m_qualityCombo);
+
+	modeRow->addWidget(new QLabel(tr("Channels:"), this));
+	m_channelCombo = new QComboBox(this);
+	m_channelCombo->addItem(tr("Auto (FM then PSG)"));
+	m_channelCombo->addItem(tr("FM only"));
+	m_channelCombo->addItem(tr("PSG only"));
+	connect(m_channelCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+		if (!m_syncing)
+		{
+			m_synth->m_channelMode.setValue(index);
+		}
+	});
+	modeRow->addWidget(m_channelCombo);
+	layout->addLayout(modeRow);
+
+	auto * presetRow = new QHBoxLayout;
+	presetRow->addWidget(new QLabel(tr("Patch preset:"), this));
+	m_presetCombo = new QComboBox(this);
+	for (const auto & preset : kPresets)
+	{
+		m_presetCombo->addItem(tr(preset.name));
+	}
+	connect(m_presetCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+		if (!m_syncing)
+		{
+			applyPreset(index);
+		}
+	});
+	// Re-selecting the already-current preset emits no
+	// currentIndexChanged; activated fires on every user pick so
+	// the preset values are always (re)applied when clicked.
+	connect(m_presetCombo, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+		applyPreset(index);
+	});
+	presetRow->addWidget(m_presetCombo);
+	layout->addLayout(presetRow);
+
+	auto * fmLabel = new QLabel(tr("YM2612 FM"), this);
+	fmLabel->setStyleSheet(QStringLiteral("font-weight: bold;"));
+	layout->addWidget(fmLabel);
+
+	auto * fmRow = new QHBoxLayout;
+	fmRow->addWidget(makeKnob(this, &m_synth->m_algorithm, tr("Algorithm (0-7)")));
+	fmRow->addWidget(new QLabel(tr("Algorithm"), this));
+	fmRow->addWidget(makeKnob(this, &m_synth->m_feedback, tr("Feedback (0-7)")));
+	fmRow->addWidget(new QLabel(tr("Feedback"), this));
+	fmRow->addStretch();
+	layout->addLayout(fmRow);
+
+	auto * lfoRow = new QHBoxLayout;
+	lfoRow->addWidget(makeKnob(this, &m_synth->m_lfoSpeed, tr("LFO speed (0-7)")));
+	lfoRow->addWidget(new QLabel(tr("LFO Speed"), this));
+	lfoRow->addWidget(makeKnob(this, &m_synth->m_lfoAms, tr("LFO AMS depth (0-3)")));
+	lfoRow->addWidget(new QLabel(tr("AMS"), this));
+	lfoRow->addWidget(makeKnob(this, &m_synth->m_lfoPms, tr("LFO PMS depth (0-7)")));
+	lfoRow->addWidget(new QLabel(tr("PMS"), this));
+	lfoRow->addStretch();
+	layout->addLayout(lfoRow);
+
+	auto * grid = new QGridLayout;
+	const char * opNames[4] = {"OP1", "OP2", "OP3", "OP4"};
+	for (int op = 0; op < 4; ++op)
+	{
+		auto * opLabel = new QLabel(tr(opNames[op]), this);
+		opLabel->setStyleSheet(QStringLiteral("font-weight: bold;"));
+		grid->addWidget(opLabel, 0, op + 1, Qt::AlignCenter);
+	}
+	struct RowDef { const char * label; int kind; };
+	// kind: 0 TL, 1 Ratio, 2 Detune, 3 AR, 4 DR, 5 SL, 6 RR
+	const RowDef rows[7] = {{"Level (TL)", 0}, {"Ratio", 1}, {"Detune", 2},
+	                        {"Attack", 3}, {"Decay", 4}, {"Sustain", 5}, {"Release", 6}};
+	for (int r = 0; r < 7; ++r)
+	{
+		grid->addWidget(new QLabel(tr(rows[r].label), this), r + 1, 0);
+		for (int op = 0; op < 4; ++op)
+		{
+			Model * model = nullptr;
+			switch (rows[r].kind)
+			{
+			case 0: model = &m_synth->m_tl[op]; break;
+			case 1: model = &m_synth->m_ratio[op]; break;
+			case 2: model = &m_synth->m_detune[op]; break;
+			default: model = &m_synth->m_env[op][rows[r].kind - 3]; break;
+			}
+			grid->addWidget(makeKnob(this, model, QStringLiteral("%1 %2").arg(tr(opNames[op]), tr(rows[r].label))), r + 1, op + 1);
+		}
+	}
+	layout->addLayout(grid);
+
+	auto * psgLabel = new QLabel(tr("SN76489 PSG"), this);
+	psgLabel->setStyleSheet(QStringLiteral("font-weight: bold;"));
+	layout->addWidget(psgLabel);
+
+	auto * psgRow = new QHBoxLayout;
+	psgRow->addWidget(makeKnob(this, &m_synth->m_psgSquareLevel, tr("Square level")));
+	psgRow->addWidget(new QLabel(tr("Square"), this));
+	psgRow->addWidget(makeKnob(this, &m_synth->m_psgNoiseLevel, tr("Noise level")));
+	psgRow->addWidget(new QLabel(tr("Noise"), this));
+	m_noiseCombo = new QComboBox(this);
+	m_noiseCombo->addItem(tr("White"));
+	m_noiseCombo->addItem(tr("Periodic"));
+	connect(m_noiseCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+		if (!m_syncing)
+		{
+			m_synth->m_noiseMode.setValue(index);
+		}
+	});
+	psgRow->addWidget(m_noiseCombo);
+	psgRow->addWidget(makeKnob(this, &m_synth->m_masterVolume, tr("Master volume")));
+	psgRow->addWidget(new QLabel(tr("Volume"), this));
+	psgRow->addWidget(makeKnob(this, &m_synth->m_masterTune, tr("Master tune (cents)")));
+	psgRow->addWidget(new QLabel(tr("Tune"), this));
+	psgRow->addStretch();
+	layout->addLayout(psgRow);
+
+	syncCombos();
+}
+
+void GenesisInstrumentView::syncCombos()
+{
+	m_syncing = true;
+	if (m_qualityCombo)
+	{
+		m_qualityCombo->setCurrentIndex(std::clamp(m_synth->m_quality.value(), 0, 1));
+	}
+	if (m_channelCombo)
+	{
+		m_channelCombo->setCurrentIndex(std::clamp(m_synth->m_channelMode.value(), 0, 2));
+	}
+	if (m_noiseCombo)
+	{
+		m_noiseCombo->setCurrentIndex(std::clamp(m_synth->m_noiseMode.value(), 0, 1));
+	}
+	if (m_presetCombo)
+	{
+		m_presetCombo->setCurrentIndex(std::clamp(m_synth->m_preset.value(), 0, static_cast<int>(std::size(kPresets)) - 1));
+	}
+	m_syncing = false;
+}
+
+void GenesisInstrumentView::modelChanged()
+{
+	syncCombos();
+}
+
+void GenesisInstrumentView::applyPreset(int index)
+{
+	if (index <= 0 || index >= static_cast<int>(std::size(kPresets)))
+	{
+		return;
+	}
+	const Preset & preset = kPresets[index];
+	m_synth->m_preset.setValue(index);
+	m_synth->m_algorithm.setValue(preset.algorithm);
+	m_synth->m_feedback.setValue(preset.feedback);
+	m_synth->m_channelMode.setValue(preset.channelMode);
+	if (preset.channelMode == 2)
+	{
+		m_synth->m_psgSquareLevel.setValue(preset.psgSquare);
+		m_synth->m_psgNoiseLevel.setValue(preset.psgNoise);
+	}
+	m_synth->m_lfoSpeed.setValue(preset.lfoSpeed);
+	m_synth->m_lfoAms.setValue(preset.lfoAms);
+	m_synth->m_lfoPms.setValue(preset.lfoPms);
+	for (int op = 0; op < 4; ++op)
+	{
+		m_synth->m_rs[op].setValue(preset.rs[op]);
+		m_synth->m_d2r[op].setValue(preset.d2r[op]);
+	}
+	for (int op = 0; op < 4; ++op)
+	{
+		m_synth->m_tl[op].setValue(preset.tl[op]);
+		m_synth->m_ratio[op].setValue(preset.ratio[op]);
+		m_synth->m_detune[op].setValue(preset.detune[op]);
+		for (int j = 0; j < 4; ++j)
+		{
+			m_synth->m_env[op][j].setValue(preset.env[op][j]);
+		}
+	}
+}
+
+} // namespace gui
+
+extern "C"
+{
+
+// necessary for getting instance out of shared lib
+PLUGIN_EXPORT Plugin * lmms_plugin_main( Model * m, void * )
+{
+	return( new GenesisInstrument( static_cast<InstrumentTrack *>( m ) ) );
+}
+
+} // extern "C"
+
+} // namespace lmms

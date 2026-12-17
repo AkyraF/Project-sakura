@@ -1,0 +1,10 @@
+if(NOT (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8))
+	return()
+endif()
+if(NOT TARGET vst3base)
+	return()
+endif()
+
+include(BuildPlugin)
+build_plugin(vst3instrument Vst3Instrument.cpp Vst3Instrument.h MOCFILES Vst3Instrument.h EMBEDDED_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/*.png;*.svg")
+target_link_libraries(vst3instrument vst3base)

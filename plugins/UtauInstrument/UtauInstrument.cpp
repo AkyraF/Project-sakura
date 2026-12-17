@@ -1,0 +1,5358 @@
+/*
+ * UtauInstrument.cpp - native UTAU voicebank instrument for LMMS
+ *
+ * Copyright (c) 2026 LMMS VST3 fork contributors
+ *
+ * This file is part of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ *
+ */
+
+#include "UtauInstrument.h"
+
+#include <QAbstractItemView>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QCoreApplication>
+#include <QFontMetrics>
+#include <QFrame>
+#include <QListView>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QDirIterator>
+#include <QDomElement>
+#include <QElapsedTimer>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QFileDialog>
+#include <QLineEdit>
+#include <QLocale>
+#include <QMessageBox>
+#include <QProcess>
+#include <QProgressDialog>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QSet>
+#include <QStandardPaths>
+#include <QUuid>
+#include <QVBoxLayout>
+#include <QTimer>
+#include <QtMath>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+
+#include "AudioEngine.h"
+#include "AutomationClip.h"
+#include "ConfigManager.h"
+#include "AutomationTrack.h"
+#include "DetuningHelper.h"
+#include "embed.h"
+#include "Engine.h"
+#include "FileDialog.h"
+#include "GuiApplication.h"
+#include "InstrumentPlayHandle.h"
+#include "InstrumentTrack.h"
+#include "MidiClip.h"
+#include "NotePlayHandle.h"
+#include "PathUtil.h"
+#include "PianoRoll.h"
+#include "PianoView.h"
+#include "Song.h"
+#include "TextFloat.h"
+#include "UtauPresampTables.h"
+#include "UtauVowels.h"
+#include "lmms_constants.h"
+
+#include <cstring>
+
+#if defined(Q_OS_WIN) && !defined(NOMINMAX)
+#define NOMINMAX 1
+#endif
+#if defined(Q_OS_WIN)
+#include <windows.h>
+#endif
+#include <functional>
+#include <queue>
+
+#include <QFile>
+
+#include "worldline/classic/resampler.h"
+#include "worldline/phrase_synth.h"
+#include "worldline/synth_request.h"
+
+namespace lmms
+{
+
+extern "C"
+{
+
+Plugin::Descriptor Q_DECL_EXPORT utauinstrument_plugin_descriptor =
+{
+	LMMS_STRINGIFY( PLUGIN_NAME ),
+	"Phenomizer Engine U",
+	QT_TRANSLATE_NOOP( "PluginBrowser",
+			"UTAU voicebank instrument: piano-roll notes sing through oto.ini voicebanks" ),
+	"LMMS VST3 fork contributors",
+	0x0100,
+	Plugin::Type::Instrument,
+	new PluginPixmapLoader( "openutau" ),
+	nullptr,
+	nullptr,
+} ;
+
+} // extern "C"
+
+namespace
+{
+
+// Basic Hepburn romaji -> kana conversion (longest match, doubled
+// consonant -> sokuon). Returns the input unchanged when any syllable
+// is unmapped. Banks with kana aliases accept romaji lyrics this way.
+QString romajiToKana(const QString& input)
+{
+	static const QMap<QString, QString> table = {
+		{"kya", "きゃ"}, {"kyu", "きゅ"}, {"kyo", "きょ"},
+		{"sha", "しゃ"}, {"shu", "しゅ"}, {"sho", "しょ"},
+		{"cha", "ちゃ"}, {"chu", "ちゅ"}, {"cho", "ちょ"},
+		{"nya", "にゃ"}, {"nyu", "にゅ"}, {"nyo", "にょ"},
+		{"hya", "ひゃ"}, {"hyu", "ひゅ"}, {"hyo", "ひょ"},
+		{"mya", "みゃ"}, {"myu", "みゅ"}, {"myo", "みょ"},
+		{"rya", "りゃ"}, {"ryu", "りゅ"}, {"ryo", "りょ"},
+		{"gya", "ぎゃ"}, {"gyu", "ぎゅ"}, {"gyo", "ぎょ"},
+		{"ja", "じゃ"}, {"ju", "じゅ"}, {"jo", "じょ"},
+		{"bya", "びゃ"}, {"byu", "びゅ"}, {"byo", "びょ"},
+		{"pya", "ぴゃ"}, {"pyu", "ぴゅ"}, {"pyo", "ぴょ"},
+		{"dya", "ぢゃ"}, {"dyu", "ぢゅ"}, {"dyo", "ぢょ"},
+		{"a", "あ"}, {"i", "い"}, {"u", "う"}, {"e", "え"}, {"o", "お"},
+		{"ka", "か"}, {"ki", "き"}, {"ku", "く"}, {"ke", "け"}, {"ko", "こ"},
+		{"sa", "さ"}, {"shi", "し"}, {"si", "し"}, {"su", "す"}, {"se", "せ"}, {"so", "そ"},
+		{"ta", "た"}, {"chi", "ち"}, {"ti", "ち"}, {"tsu", "つ"}, {"tu", "つ"}, {"te", "て"}, {"to", "と"},
+		{"na", "な"}, {"ni", "に"}, {"nu", "ぬ"}, {"ne", "ね"}, {"no", "の"},
+		{"ha", "は"}, {"hi", "ひ"}, {"fu", "ふ"}, {"hu", "ふ"}, {"he", "へ"}, {"ho", "ほ"},
+		{"ma", "ま"}, {"mi", "み"}, {"mu", "む"}, {"me", "め"}, {"mo", "も"},
+		{"ya", "や"}, {"yu", "ゆ"}, {"yo", "よ"},
+		{"ra", "ら"}, {"ri", "り"}, {"ru", "る"}, {"re", "れ"}, {"ro", "ろ"},
+		{"la", "ら"}, {"li", "り"}, {"lu", "る"}, {"le", "れ"}, {"lo", "ろ"},
+		{"wa", "わ"}, {"wi", "ゐ"}, {"we", "ゑ"}, {"wo", "を"},
+		{"ga", "が"}, {"gi", "ぎ"}, {"gu", "ぐ"}, {"ge", "げ"}, {"go", "ご"},
+		{"za", "ざ"}, {"ji", "じ"}, {"zi", "じ"}, {"zu", "ず"}, {"ze", "ぜ"}, {"zo", "ぞ"},
+		{"da", "だ"}, {"di", "ぢ"}, {"du", "づ"}, {"de", "で"}, {"do", "ど"},
+		{"ba", "ば"}, {"bi", "び"}, {"bu", "ぶ"}, {"be", "べ"}, {"bo", "ぼ"},
+		{"pa", "ぱ"}, {"pi", "ぴ"}, {"pu", "ぷ"}, {"pe", "ぺ"}, {"po", "ぽ"},
+		{"she", "しぇ"}, {"je", "じぇ"}, {"che", "ちぇ"}, {"tsha", "ちゃ"},
+		{"tsa", "つぁ"}, {"tsi", "つぃ"}, {"tse", "つぇ"}, {"tso", "つぉ"},
+		{"fa", "ふぁ"}, {"fi", "ふぃ"}, {"fe", "ふぇ"}, {"fo", "ふぉ"},
+		{"va", "ゔぁ"}, {"vi", "ゔぃ"}, {"vu", "ゔ"}, {"ve", "ゔぇ"}, {"vo", "ゔぉ"},
+		{"n", "ん"},
+	};
+	const QString s = input.toLower().trimmed();
+	QString out;
+	int i = 0;
+	while (i < s.length())
+	{
+		const QChar c = s[i];
+		if (!c.isLetter())
+		{
+			out += c;
+			++i;
+			continue;
+		}
+		if (c.toLower() == QLatin1Char('n') && i + 1 < s.length() &&
+				s[i + 1].toLower() == QLatin1Char('n'))
+		{
+			// Doubled n is syllabic ん, not sokuon ("anna" -> あんな).
+			out += QChar(0x3093);
+			++i;
+			continue;
+		}
+		if (i + 1 < s.length() && s[i + 1] == c &&
+				QStringLiteral("aiueo").indexOf(c) < 0)
+		{
+			out += QChar(0x3063); // っ (sokuon)
+			++i;
+			continue;
+		}
+		bool matched = false;
+		for (int len = 3; len >= 1 && !matched; --len)
+		{
+			if (i + len > s.length())
+				continue;
+			const auto it = table.constFind(s.mid(i, len));
+			if (it != table.constEnd())
+			{
+				out += it.value();
+				i += len;
+				matched = true;
+			}
+		}
+		if (!matched)
+			return input;
+	}
+	return out;
+}
+
+double phoneStretch(int velocity)
+{
+	return std::pow(2.0, 1.0 - velocity / 100.0);
+}
+
+// Popup list view that reports a size hint capped at 25 rows: the
+// combo popup container sizes itself from the view's size hint, so
+// this makes the whole popup 25 rows tall (setMaxVisibleItems alone
+// is not reliably honored, and clamping only the view's maximum
+// height leaves empty bands inside the full-height container).
+class CappedComboView : public QListView
+{
+public:
+	using QListView::QListView;
+
+	QSize sizeHint() const override
+	{
+		QSize s = QListView::sizeHint();
+		s.setHeight(cappedHeight());
+		return s;
+	}
+
+	QSize minimumSizeHint() const override
+	{
+		QSize s = QListView::minimumSizeHint();
+		s.setHeight(cappedHeight());
+		return s;
+	}
+
+private:
+	int cappedHeight() const
+	{
+		const int count = model() ? model()->rowCount() : 0;
+		if (count <= 0)
+			return QListView::sizeHint().height();
+		int rowH = sizeHintForRow(0);
+		if (rowH <= 0)
+			rowH = fontMetrics().height() + 8;
+		return qMin(count, 25) * rowH + 2 * frameWidth();
+	}
+};
+
+// Combo that forces its popup window to 25 rows after Qt shows it.
+// Needed under LMMS's Fusion-based style, which ignores both
+// setMaxVisibleItems and the view size-hint cap above (popup expands
+// to full list height with no scrolling). Resizing the actual popup
+// window here is style-independent; repositioning keeps the popup
+// anchored to the combo when it opened upward.
+class CappedComboBox : public QComboBox
+{
+public:
+	using QComboBox::QComboBox;
+
+protected:
+	void showPopup() override
+	{
+		QComboBox::showPopup();
+		auto* view = this->view();
+		auto* popup = view ? view->window() : nullptr;
+		if (!popup || !popup->isVisible() || !model() || model()->rowCount() <= 25)
+			return;
+		int rowH = view->sizeHintForRow(0);
+		if (rowH <= 0)
+			rowH = fontMetrics().height() + 8;
+		const int frameW = qobject_cast<QFrame*>(popup)
+				? qobject_cast<QFrame*>(popup)->frameWidth() : 1;
+		const int desiredH = 25 * rowH + 2 * view->frameWidth() + 2 * frameW;
+		const QRect old = popup->geometry();
+		const QRect comboGlobal = QRect(mapToGlobal(QPoint(0, 0)), size());
+		popup->setFixedHeight(desiredH);
+		popup->resize(old.width(), desiredH);
+		if (old.bottom() <= comboGlobal.bottom() + 2 && old.top() < comboGlobal.top())
+			popup->move(old.x(), old.y() + (old.height() - desiredH));
+		else
+			popup->move(old.x(), old.y());
+	}
+};
+
+void capComboPopup(QComboBox* combo)
+{
+	if (!combo)
+		return;
+	combo->setMaxVisibleItems(25);
+	if (!dynamic_cast<CappedComboView*>(combo->view()))
+	{
+		auto* view = new CappedComboView(combo);
+		view->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+		combo->setView(view);
+	}
+}
+
+// Library roots for voicebank/resampler dropdowns: configured dirs
+// (Settings -> Paths) first, then common OpenUtau locations.
+QStringList utauLibraryRoots(const QString& configKey, const QString& subfolder)
+{
+	QStringList roots;
+	auto addRoot = [&roots](const QString& r) {
+		if (r.isEmpty())
+			return;
+		const QString clean = QDir::cleanPath(QFileInfo(r).absoluteFilePath());
+		if (QDir(clean).exists() && !roots.contains(clean))
+			roots.append(clean);
+	};
+	addRoot(ConfigManager::inst()->value(
+			QStringLiteral("paths"), configKey, QString()));
+	addRoot(QCoreApplication::applicationDirPath() + QLatin1Char('/') + subfolder);
+	addRoot(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) +
+			QStringLiteral("/OpenUtau/") + subfolder);
+	addRoot(QDir::homePath() + QStringLiteral("/Documents/OpenUtau/") + subfolder);
+	return roots;
+}
+
+// Scan library roots for voicebanks. A bank root is a folder carrying
+// character.txt/character.yaml (strong); folders with only oto.ini are
+// usually pitch/color subbanks of a bank above them, so they are only
+// accepted when not nested inside an accepted bank (weak fallback for
+// classic character.txt-less banks).
+QVector<QPair<QString, QString>> scanVoicebanks(const QStringList& roots)
+{
+	// Process-wide cache: instrument views are recreated on every
+	// track-settings open, and rescanning the Singers tree each time
+	// took seconds. Keyed by the roots signature.
+	static QMap<QString, QVector<QPair<QString, QString>>> scanCache;
+	const QString cacheKey = roots.join(QLatin1Char('|'));
+	if (auto cit = scanCache.constFind(cacheKey); cit != scanCache.constEnd())
+		return cit.value();
+	const auto scanStart = std::chrono::steady_clock::now();
+
+	struct Cand { QString path; bool strong; };
+	QVector<Cand> cands;
+	QSet<QString> seen;
+	// Pruned DFS over directories only: once a folder qualifies as a
+	// bank (character markers, or oto.ini alone) we accept it and do
+	// NOT descend into it - bank folders contain thousands of wav
+	// files and pitch/color subbanks that are not separate banks.
+	// This avoids stat-walking every wav in the library. Depth is
+	// capped and visited dirs are tracked (junction-loop safe).
+	for (const auto& root : roots)
+	{
+		QVector<QPair<QString, int>> stack;
+		QSet<QString> visited;
+		const QString rootClean = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
+		if (!QDir(rootClean).exists())
+			continue;
+		stack.push_back({rootClean, 0});
+		visited.insert(rootClean);
+		while (!stack.isEmpty())
+		{
+			const auto [dirPath, depth] = stack.takeLast();
+			const QDir dir(dirPath);
+			const bool strong = QFileInfo::exists(dir.filePath(QStringLiteral("character.txt"))) ||
+					QFileInfo::exists(dir.filePath(QStringLiteral("character.yaml")));
+			const bool weak = !strong &&
+					QFileInfo::exists(dir.filePath(QStringLiteral("oto.ini")));
+			if (strong || weak)
+			{
+				if (!seen.contains(dirPath))
+				{
+					seen.insert(dirPath);
+					cands.push_back({dirPath, strong});
+				}
+				continue; // prune: never descend into a bank folder
+			}
+			if (depth >= 6)
+				continue;
+			for (const auto& sub : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden))
+			{
+				const QString subPath = QDir::cleanPath(dir.filePath(sub));
+				if (!visited.contains(subPath))
+				{
+					visited.insert(subPath);
+					stack.push_back({subPath, depth + 1});
+				}
+			}
+		}
+	}
+	auto byDepth = [](const Cand& a, const Cand& b) {
+		const int da = a.path.count(QLatin1Char('/'));
+		const int db = b.path.count(QLatin1Char('/'));
+		return da != db ? da < db : a.path < b.path;
+	};
+	QVector<QString> accepted;
+	auto underAccepted = [&accepted](const QString& p) {
+		for (const auto& acc : accepted)
+			if (p == acc || p.startsWith(acc + QLatin1Char('/')))
+				return true;
+		return false;
+	};
+	for (bool wantStrong : {true, false})
+	{
+		QVector<Cand> pass;
+		for (const auto& c : cands)
+			if (c.strong == wantStrong)
+				pass.push_back(c);
+		std::sort(pass.begin(), pass.end(), byDepth);
+		for (const auto& c : pass)
+		{
+			if ((int)accepted.size() >= 500)
+				break;
+			if (!underAccepted(c.path))
+				accepted.push_back(c.path);
+		}
+	}
+	QVector<QPair<QString, QString>> out;
+	for (const auto& path : accepted)
+	{
+		QString display = QFileInfo(path).fileName();
+		const QDir dir(path);
+		QFile cf(dir.filePath(QStringLiteral("character.txt")));
+		if (cf.open(QIODevice::ReadOnly))
+		{
+			const QString text = UtauVoicebank::decodeText(cf.readAll());
+			for (const auto& line : text.split(QLatin1Char('\n')))
+			{
+				const QString trimmed = line.trimmed();
+				if (trimmed.startsWith(QStringLiteral("name="), Qt::CaseInsensitive))
+				{
+					const QString n = trimmed.mid(5).trimmed();
+					if (!n.isEmpty())
+						display = n;
+					break;
+				}
+			}
+		}
+		else
+		{
+			QFile yf(dir.filePath(QStringLiteral("character.yaml")));
+			if (yf.open(QIODevice::ReadOnly))
+			{
+				const QString text = UtauVoicebank::decodeText(yf.readAll());
+				for (const auto& line : text.split(QLatin1Char('\n')))
+				{
+					if (line.startsWith(QStringLiteral("name:")))
+					{
+						QString n = line.mid(5).trimmed();
+						if (n.length() >= 2 && n.startsWith(QLatin1Char('"')) &&
+								n.endsWith(QLatin1Char('"')))
+							n = n.mid(1, n.length() - 2);
+						if (!n.isEmpty())
+							display = n;
+						break;
+					}
+				}
+			}
+		}
+		out.push_back({display, path});
+	}
+	std::sort(out.begin(), out.end(),
+			[](const auto& a, const auto& b) {
+				const int c = a.first.localeAwareCompare(b.first);
+				return c != 0 ? c < 0 : a.second < b.second;
+			});
+	if (scanCache.size() > 4)
+		scanCache.clear();
+	scanCache[cacheKey] = out;
+	qWarning("[UTAU] voicebank scan: %d banks in %lld ms (roots: %s)",
+			(int)out.size(),
+			(long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+					std::chrono::steady_clock::now() - scanStart).count(),
+			qPrintable(cacheKey));
+	return out;
+}
+
+// Scan library roots for resampler executables: at the root and one
+// subfolder deep (per-resampler packages). Deeper recursion would pull
+// in bundled toolchains (e.g. a resampler's embedded python env).
+// Duplicate file names from different folders are disambiguated with
+// their parent folder name.
+QVector<QPair<QString, QString>> scanResamplers(const QStringList& roots)
+{
+	static QMap<QString, QVector<QPair<QString, QString>>> scanCache;
+	const QString cacheKey = roots.join(QLatin1Char('|'));
+	if (auto cit = scanCache.constFind(cacheKey); cit != scanCache.constEnd())
+		return cit.value();
+	QVector<QString> paths;
+	QSet<QString> seen;
+	auto addExe = [&paths, &seen](const QString& path) {
+		const QFileInfo fi(path);
+		if (fi.fileName().startsWith(QStringLiteral("OpenUtau"), Qt::CaseInsensitive))
+			return; // OpenUtau itself is not a resampler
+		const QString clean = QDir::cleanPath(fi.absoluteFilePath());
+		if (seen.contains(clean))
+			return;
+		seen.insert(clean);
+		paths.push_back(clean);
+	};
+	for (const auto& root : roots)
+	{
+		const QDir rootDir(root);
+		if (!rootDir.exists())
+			continue;
+		for (const auto& f : rootDir.entryList({QStringLiteral("*.exe")}, QDir::Files))
+			addExe(rootDir.filePath(f));
+		for (const auto& sub : rootDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+		{
+			const QDir subDir(rootDir.filePath(sub));
+			for (const auto& f : subDir.entryList({QStringLiteral("*.exe")}, QDir::Files))
+				addExe(subDir.filePath(f));
+		}
+	}
+	QMap<QString, int> nameCounts;
+	for (const auto& p : paths)
+		nameCounts[QFileInfo(p).fileName()]++;
+	QVector<QPair<QString, QString>> out;
+	for (const auto& p : paths)
+	{
+		const QFileInfo fi(p);
+		QString display = fi.fileName();
+		if (nameCounts[display] > 1)
+			display = QFileInfo(fi.absolutePath()).fileName() + QLatin1Char('/') + display;
+		out.push_back({display, p});
+	}
+	std::sort(out.begin(), out.end(),
+			[](const auto& a, const auto& b) {
+				const int c = a.first.localeAwareCompare(b.first);
+				return c != 0 ? c < 0 : a.second < b.second;
+			});
+	if (scanCache.size() > 4)
+		scanCache.clear();
+	scanCache[cacheKey] = out;
+	return out;
+}
+
+// OpenUtau UVibrato.Evaluate (sine part; simplex-noise variation omitted).
+double evalVibratoCents(float length, float period, float depth, float inPct,
+		float outPct, float shift, float drift, double tMs, double durMs)
+{
+	if (length <= 0 || durMs <= 0)
+		return 0;
+	const double nStart = 1.0 - length / 100.0;
+	const double nIn = length / 100.0 * inPct / 100.0;
+	const double nInPos = nStart + nIn;
+	const double nOut = length / 100.0 * outPct / 100.0;
+	const double nOutPos = 1.0 - nOut;
+	const double nPos = tMs / durMs;
+	if (nPos < nStart)
+		return 0;
+	const double nPeriod = period / durMs;
+	const double t = (nPos - nStart) / nPeriod + shift / 100.0;
+	double y = std::sin(2 * 3.141592653589793 * t) * depth + (depth / 100.0) * drift;
+	if (nPos < nInPos)
+		y *= (nPos - nStart) / nIn;
+	else if (nPos > nOutPos)
+		y *= (1.0 - nPos) / nOut;
+	return y;
+}
+
+// UNote.UVibrato.EvaluateVolume (no-variation branch): gain factor.
+double evalVibratoVolFactor(float length, float period, float inPct, float outPct,
+		float shift, float volLink, double tMs, double durMs)
+{
+	if (length <= 0 || volLink == 0 || durMs <= 0)
+		return 1.0;
+	const double nStart = 1.0 - length / 100.0;
+	const double nIn = length / 100.0 * inPct / 100.0;
+	const double nInPos = nStart + nIn;
+	const double nOut = length / 100.0 * outPct / 100.0;
+	const double nOutPos = 1.0 - nOut;
+	const double nPos = tMs / durMs;
+	double sh = shift;
+	double vl = volLink;
+	if (vl < 0)
+	{
+		sh += 50;
+		if (sh > 100)
+			sh -= 100;
+		vl = -vl;
+	}
+	const double nPeriod = period / durMs;
+	const double t = (nPos - nStart) / nPeriod + sh / 100.0;
+	double reduction = (-std::sin(2 * 3.141592653589793 * t) / 2 + 0.3) * vl / 100;
+	if (nPos < nStart)
+		reduction = 0;
+	else if (nPos < nInPos)
+		reduction *= (nPos - nStart) / nIn;
+	else if (nPos > nOutPos)
+		reduction *= (1.0 - nPos) / nOut;
+	return 1.0 - reduction;
+}
+
+struct LyricDecomp
+{
+	QString consonant;
+	QString vowel;
+	bool hasConsonant = false;
+	bool hasVowel = false;
+	bool isPriority = false;
+};
+
+// PresampPhoneme decomposition (simplified from UtauV Presamp.cs
+// MakePhonemeList): consonant from the longest kana/romaji prefix,
+// vowel from the final kana/letter.
+LyricDecomp decomposeLyric(const UtauVoicebank& bank, const QString& lyricIn)
+{
+	LyricDecomp d;
+	const QString lyric = utauNormalizeText(lyricIn).trimmed();
+	if (lyric.isEmpty())
+		return d;
+
+	if (bank.hasPresampDict())
+	{
+		// Dictionary-driven decomposition (presamp.ini [VOWEL]/
+		// [CONSONANT]) with OU ParseAlias suffix/pad stripping.
+		QString alias = lyric;
+		for (const QString pad : {bank.presampVcpad(), bank.presampVcvPad()})
+		{
+			if (!pad.isEmpty() && alias.contains(pad))
+			{
+				const QStringList parts = alias.split(pad);
+				if (parts.size() > 1)
+					alias = parts[1];
+				break;
+			}
+		}
+		if (!alias.isEmpty())
+		{
+			QString rest = alias.mid(1);
+			for (const auto& list : {bank.presampNums(), bank.presampAppends(), bank.presampPitches()})
+			{
+				for (const auto& suf : list)
+				{
+					if (!suf.isEmpty() && rest.contains(suf))
+						rest = rest.split(suf)[0];
+				}
+			}
+			if (rest.contains(QLatin1Char('_')))
+				rest = rest.split(QLatin1Char('_'))[0];
+			alias = alias.left(1) + rest;
+		}
+		if (alias != QStringLiteral("・"))
+			alias.remove(QChar(0x30FB));
+		const auto& vowels = bank.presampPhonemeVowel();
+		const auto& consonants = bank.presampPhonemeConsonant();
+		const auto vi = vowels.constFind(alias);
+		if (vi != vowels.constEnd())
+			d.vowel = vi.value();
+		const auto ci = consonants.constFind(alias);
+		if (ci != consonants.constEnd())
+			d.consonant = ci.value();
+		if (d.vowel.isEmpty() && !alias.isEmpty())
+		{
+			const auto li = vowels.constFind(alias.right(1));
+			if (li != vowels.constEnd())
+				d.vowel = li.value();
+		}
+		d.hasConsonant = !d.consonant.isEmpty();
+		d.hasVowel = !d.vowel.isEmpty();
+		d.isPriority = bank.presampPriorities().contains(lyric);
+		return d;
+	}
+	bool allAscii = true;
+	for (const QChar c : lyric)
+		if (!c.isLetter() || c.unicode() >= 128)
+			allAscii = false;
+	if (lyric == QStringLiteral("R") || lyric == QStringLiteral("息") ||
+			lyric == QStringLiteral("吸") || lyric == QStringLiteral("-") ||
+			lyric == QStringLiteral("B") || lyric == QStringLiteral("H"))
+	{
+		// Breath/ending markers do not decompose in Presamp's PhonemeList.
+		return d;
+	}
+	if (allAscii)
+	{
+		const QString lower = lyric.toLower();
+		if (lower == QStringLiteral("n"))
+		{
+			d.vowel = QStringLiteral("n");
+		}
+		else if (lower.length() > 1 && lower.endsWith(QLatin1Char('n')) &&
+				!QStringLiteral("aiueo").contains(lower.at(lower.length() - 2)))
+		{
+			d.vowel = QStringLiteral("n");
+			d.consonant = lower.left(lower.length() - 1);
+		}
+		else if (!lower.isEmpty() && QStringLiteral("aiueo").contains(lower.right(1)))
+		{
+			d.vowel = lower.right(1);
+			d.consonant = lower.left(lower.length() - 1);
+		}
+		else if (!lower.isEmpty())
+		{
+			// Consonant-only romaji lyric ("k", "ky", "ts"): decomposes
+			// with a consonant and no vowel (PhonemeList consonant entry).
+			d.consonant = lower;
+		}
+	}
+	else
+	{
+		// Katakana syllables decompose through the hiragana table
+		// (the katakana consonant entries in the presamp table are
+		// unreliable and produced vowel-only gibberish).
+		QString hira = lyric;
+		for (int i = 0; i < hira.length(); ++i)
+		{
+			const ushort u = hira.at(i).unicode();
+			if (u >= 0x30A1 && u <= 0x30F6)
+				hira[i] = QChar(u - 0x60);
+		}
+		const auto& cmap = utauKanaToConsonant();
+		if (hira.size() >= 2 && cmap.contains(hira.left(2)))
+			d.consonant = cmap[hira.left(2)];
+		else if (cmap.contains(hira.left(1)))
+			d.consonant = cmap[hira.left(1)];
+		const auto it = utauVowelLookup().constFind(hira.right(1));
+		if (it != utauVowelLookup().constEnd())
+			d.vowel = it.value();
+	}
+	d.hasConsonant = !d.consonant.isEmpty();
+	d.hasVowel = !d.vowel.isEmpty();
+	// OU Presamp.cs marks only the consonant-string PhonemeList entries
+	// (e.g. "k") as priority — kana syllables are NOT priority as coded
+	// upstream, so the priority test branch fires only for lyrics that
+	// are exactly a priority consonant string.
+	d.isPriority = bank.presampPriorities().contains(lyric);
+	Q_UNUSED(bank)
+	return d;
+}
+
+QString vowelFromLyric(const QString& lyricIn)
+{
+	const QString lyric = utauNormalizeText(lyricIn).trimmed();
+	if (lyric.isEmpty())
+		return QString();
+	const auto& table = utauVowelLookup();
+	auto lookupLast = [&table](const QString& s) -> QString {
+		if (s.isEmpty())
+			return QString();
+		const auto it = table.constFind(s.right(1));
+		return it != table.constEnd() ? it.value() : QString();
+	};
+	if (const QString v = lookupLast(lyric); !v.isEmpty())
+		return v;
+	// Whole-lyric "ng": the lookup table's multi-char key can never
+	// match a single trailing character.
+	if (lyric.endsWith(QStringLiteral("ng"), Qt::CaseInsensitive))
+		return QStringLiteral("N");
+	if (lyric.size() == 1)
+	{
+		const QString low = lyric.toLower();
+		if (low != lyric)
+		{
+			const auto it = table.constFind(low);
+			if (it != table.constEnd())
+				return it.value();
+		}
+	}
+	// Romaji prev lyric ("ka" -> last kana か -> "a").
+	const QString kana = romajiToKana(lyric);
+	if (kana != lyric)
+	{
+		if (const QString v = lookupLast(kana); !v.isEmpty())
+			return v;
+	}
+	// Trailing long-vowel mark(s): the vowel lives in the kana before ー.
+	QString stripped = lyric;
+	while (stripped.endsWith(QChar(0x30FC)))
+		stripped.chop(1);
+	if (stripped.size() != lyric.size())
+	{
+		if (const QString v = lookupLast(stripped); !v.isEmpty())
+			return v;
+	}
+	return QString();
+}
+
+// VOCALOID4 (JP) phoneme symbols are X-SAMPA: mapped from the romaji
+// consonant/vowel pieces decomposeLyric() produces (u -> M, sh -> S,
+// ch -> tS, palatalized consonants take a trailing ').
+QString vocaloidVowelPhoneme(const QString& romajiVowel)
+{
+	if (romajiVowel == QLatin1String("u"))
+		return QStringLiteral("M");
+	// Standalone syllabic nasal (ん / "n" as a whole note) is the
+	// syllabic nasal N, not the onset consonant n.
+	if (romajiVowel == QLatin1String("n"))
+		return QStringLiteral("N");
+	return romajiVowel;
+}
+
+QString vocaloidConsonantPhoneme(const QString& romajiCons, const QString& romajiVowel)
+{
+	static const QMap<QString, QString> table = {
+		{"ky", "k'"}, {"gy", "g'"}, {"sh", "S"}, {"ji", "dZ"},
+		{"ty", "t'"}, {"ts", "ts"}, {"ch", "tS"}, {"dy", "d'"},
+		{"ny", "n"}, {"hy", "h\\"}, {"by", "b'"}, {"py", "p'"},
+		{"my", "m'"}, {"ry", "4'"}, {"y", "j"}, {"f", "p\\"}, {"r", "4"},
+	};
+	const auto it = table.constFind(romajiCons);
+	QString c = it != table.constEnd() ? it.value() : romajiCons;
+	// Japanese /r/ tap is phoneme "4". Before /i/ the bank stores
+	// palatalized onsets (p' b' t' d' k' g' m' 4') and plain C+i
+	// diphones do not exist, so palatalize before the i vowel.
+	if (c == QLatin1String("j") && romajiVowel == QLatin1String("i"))
+		c = QStringLiteral("dZ");
+	else if (c == QLatin1String("h") && romajiVowel == QLatin1String("u"))
+		c = QStringLiteral("p\\");
+	if (romajiVowel == QLatin1String("i") && !c.isEmpty() &&
+			!c.endsWith(QLatin1Char('\'')))
+	{
+		static const QStringList palatalizing = {
+			"p", "b", "t", "d", "k", "g", "m", "4"};
+		if (palatalizing.contains(c))
+			c += QLatin1Char('\'');
+	}
+	return c;
+}
+
+} // namespace
+
+UtauInstrument::UtauInstrument(InstrumentTrack* instrumentTrack) :
+	Instrument(instrumentTrack, &utauinstrument_plugin_descriptor, nullptr,
+			Flag::IsSingleStreamed | Flag::IsMidiBased)
+{
+	// Single-streamed (midi-based) instruments need an explicit play
+	// handle driving play() (same pattern as VeSTige).
+	auto* playHandle = new InstrumentPlayHandle(this, instrumentTrack);
+	Engine::audioEngine()->addPlayHandle(playHandle);
+
+	m_snapshotTimer = new QTimer(this);
+	connect(m_snapshotTimer, &QTimer::timeout, this, &UtauInstrument::refreshSnapshot);
+	m_snapshotTimer->start(150);
+
+	// Coalesced forced rebuild after clip moves settle (250 ms after
+	// the last movePosition): covers drag paths that never reach
+	// ClipView's release hook (MoveSelection, keyboard moves, swaps).
+	m_clipMoveTimer = new QTimer(this);
+	m_clipMoveTimer->setSingleShot(true);
+	m_clipMoveTimer->setInterval(250);
+	connect(m_clipMoveTimer, &QTimer::timeout, this, [this]() {
+		m_forceSnapshotRebuild.store(true);
+		refreshSnapshot();
+		{
+			std::lock_guard<std::mutex> lock(m_workerMutex);
+			m_forceRender = true;
+		}
+		m_workerCv.notify_all();
+	});
+	QTimer::singleShot(0, this, &UtauInstrument::refreshSnapshot);
+
+	m_workerThread = std::thread([this]() { workerLoop(); });
+	m_previewThread = std::thread([this]() { previewBakeLoop(); });
+}
+
+UtauInstrument::~UtauInstrument()
+{
+	m_workerStop = true;
+	{
+		std::lock_guard<std::mutex> lock(m_workerMutex);
+	}
+	m_workerCv.notify_all();
+	if (m_workerThread.joinable())
+		m_workerThread.join();
+	{
+		std::lock_guard<std::mutex> lock(m_previewWorkMutex);
+		m_previewWorkStop = true;
+		m_hasPendingPreviewJob = false;
+	}
+	m_previewWorkCv.notify_all();
+	if (m_previewThread.joinable())
+		m_previewThread.join();
+}
+
+void UtauInstrument::setDefaultLyric(const QString& lyric)
+{
+	m_defaultLyric = lyric.trimmed().isEmpty() ? QStringLiteral("a") : lyric;
+	refreshSnapshot();
+}
+
+bool UtauInstrument::loadBank(const QString& folder)
+{
+	QString error;
+	if (!m_bank.load(folder, error))
+	{
+		collectErrorForUI(tr("Could not load UTAU voicebank %1: %2").arg(folder, error));
+		return false;
+	}
+	m_bankFolder = PathUtil::toShortestRelative(folder);
+	{
+		// Prefer the square character image; the tall portrait crop
+		// loses too much in header/panel-shaped slots.
+		const QString& portraitFile = !m_bank.imageFile().isEmpty()
+				? m_bank.imageFile() : m_bank.portraitFile();
+		m_portraitPath = portraitFile.isEmpty() ? QString()
+				: (QFileInfo(portraitFile).isAbsolute() ? portraitFile
+						: QDir(folder).filePath(portraitFile));
+		m_portraitOpacity = m_bank.portraitOpacity();
+		m_portraitHeight = m_bank.portraitHeight();
+		m_portraitCache = QPixmap();
+		m_portraitCachePath.clear();
+		const QString& tallFile = !m_bank.portraitFile().isEmpty()
+				? m_bank.portraitFile() : m_bank.imageFile();
+		m_portraitTallPath = tallFile.isEmpty() ? QString()
+				: (QFileInfo(tallFile).isAbsolute() ? tallFile
+						: QDir(folder).filePath(tallFile));
+		m_portraitTallCache = QPixmap();
+		m_portraitTallCachePath.clear();
+	}
+	clearPhraseCache();
+	qWarning("[UTAU] Loaded voicebank '%s' (%d aliases, colors: %s) from %s",
+			qPrintable(m_bank.name()), m_bank.aliasCount(),
+			qPrintable(m_bank.availableColors().join(QStringLiteral(", "))),
+			qPrintable(folder));
+	emit dataChanged();
+	refreshSnapshot();
+	return true;
+}
+
+QStringList UtauInstrument::supportedVoiceColors() const
+{
+	return m_bank.availableColors();
+}
+
+
+const QVector<UtauInstrument::PhonemeInfo>& UtauInstrument::phonemeTimeline() const
+{
+	// GUI-thread callers only (paint/hit-test); snapshot rebuilds also
+	// run on the GUI thread, so the reference stays valid for the
+	// duration of a call and avoids a full copy per frame.
+	return m_phonemeTimeline;
+}
+
+QPixmap UtauInstrument::instrumentPortrait() const
+{
+	if (m_portraitPath.isEmpty())
+		return {};
+	if (m_portraitCachePath != m_portraitPath)
+	{
+		m_portraitCachePath = m_portraitPath;
+		m_portraitCache.load(m_portraitPath);
+	}
+	return m_portraitCache;
+}
+
+QPixmap UtauInstrument::instrumentPortraitTall() const
+{
+	if (m_portraitTallPath.isEmpty())
+		return instrumentPortrait();
+	if (m_portraitTallCachePath != m_portraitTallPath)
+	{
+		m_portraitTallCachePath = m_portraitTallPath;
+		m_portraitTallCache.load(m_portraitTallPath);
+	}
+	return m_portraitTallCache;
+}
+
+QString UtauInstrument::renderStatusText() const
+{
+	if (!m_bank.isLoaded())
+		return tr("No voicebank loaded");
+	std::shared_ptr<const Snapshot> snap;
+	{
+		std::lock_guard<std::mutex> lock(m_snapshotMutex);
+		snap = m_snapshot;
+	}
+	const int total = snap ? (int)snap->phrases.size() : 0;
+	int ready = 0;
+	if (snap)
+	{
+		std::lock_guard<std::mutex> lock(m_cacheMutex);
+		for (const auto& phrase : snap->phrases)
+			if (m_phraseCache.contains(phrase.hashKey))
+				++ready;
+	}
+	if (!isTrackAudible())
+		return tr("Muted — not rendering (%1/%2 phrases ready)").arg(ready).arg(total);
+	if (total == 0)
+		return tr("No notes to render");
+	if (ready >= total)
+		return tr("Ready — all %1 phrases rendered").arg(total);
+	return tr("Rendering… %1/%2 phrases").arg(ready).arg(total);
+}
+
+void UtauInstrument::onClipMoved(Clip* clip, int deltaTicks)
+{
+	Q_UNUSED(clip)
+	if (deltaTicks == 0)
+		return;
+	{
+		std::lock_guard<std::mutex> lock(m_cacheMutex);
+		for (auto& curve : m_partCurves)
+		{
+			QMap<double, double> shifted;
+			for (auto it = curve.constBegin(); it != curve.constEnd(); ++it)
+			{
+				const double newKey = it.key() + deltaTicks;
+				if (newKey >= 0)
+					shifted[newKey] = it.value();
+			}
+			curve = shifted;
+		}
+	}
+	// Wake the worker with a reprioritize flag: the 150ms snapshot
+	// timer rebuilds from the changed hash, and the worker brings
+	// the playhead phrase forward instead of rendering in stale
+	// order. No explicit refresh here (fires per move event).
+	{
+		std::lock_guard<std::mutex> lock(m_workerMutex);
+		m_forceRender = true;
+	}
+	m_workerCv.notify_all();
+	if (m_clipMoveTimer)
+		m_clipMoveTimer->start(); // restart countdown; fires after settling
+}
+
+void UtauInstrument::onClipDragEnded(Clip* clip)
+{
+	Q_UNUSED(clip)
+	if (m_clipMoveTimer)
+		m_clipMoveTimer->stop();
+	// Clip drag finished: rebuild the snapshot now (bypassing the
+	// drag debounce) and reprioritize the worker, so rendering for
+	// the clip's new position starts immediately instead of waiting
+	// for the snapshot timer / some unrelated edit.
+	m_forceSnapshotRebuild.store(true);
+	refreshSnapshot();
+	{
+		std::lock_guard<std::mutex> lock(m_workerMutex);
+		m_forceRender = true;
+	}
+	m_workerCv.notify_all();
+}
+
+void UtauInstrument::setPartCurvePoint(const QString& abbr, double tick, double value)
+{
+	{
+		std::lock_guard<std::mutex> lock(m_cacheMutex);
+		m_partCurves[abbr][tick] = value;
+	}
+	refreshSnapshot();
+}
+
+void UtauInstrument::setPartCurvePoints(const QString& abbr, const QMap<double, double>& pts)
+{
+	{
+		std::lock_guard<std::mutex> lock(m_cacheMutex);
+		auto& curve = m_partCurves[abbr];
+		for (auto it = pts.constBegin(); it != pts.constEnd(); ++it)
+			curve[it.key()] = it.value();
+	}
+	refreshSnapshot();
+}
+
+void UtauInstrument::setPartCurveSlot(const QString& abbr, const QString& points)
+{
+	std::lock_guard<std::mutex> slotLock(m_cacheMutex);
+	auto& curve = m_partCurves[abbr];
+	for (const auto& pair : points.split(QLatin1Char(',')))
+	{
+		const int colon = pair.indexOf(QLatin1Char(':'));
+		if (colon < 0)
+			continue;
+		bool ok1 = false, ok2 = false;
+		const double tick = pair.left(colon).toDouble(&ok1);
+		const double value = pair.mid(colon + 1).toDouble(&ok2);
+		if (ok1 && ok2)
+			curve[tick] = value;
+	}
+}
+
+void UtauInstrument::setDefaultVoiceColor(const QString& color)
+{
+	m_defaultColor = color;
+	clearPhraseCache();
+	refreshSnapshot();
+}
+
+// --- Phonemizer registry (UtauV parity) ------------------------------------
+// Every [Phonemizer] registration from the UtauV source tree (name,
+// tag, author, type), sorted by tag like PhonemizerFactory.BuildList.
+// Strategy: 0 VCV, 1 Presamp, 2 CVVC, 3 Direct, 4 EN-JA hybrid.
+struct PhonemizerDef
+{
+	int code;
+	const char* name;
+	const char* tag;
+	const char* author;
+	const char* language;
+	const char* typeName;
+	int strategy;
+};
+
+// AI/ML-singer phonemizers (DiffSinger, Enunu, Neutrino, Voicevox,
+// Vogen) are not supported by this UTAU oto engine - excluded from
+// the menu (their codes stay reserved and resolve to Direct).
+static bool isAiPhonemizerTag(const QString& tag)
+{
+	return tag.startsWith(QStringLiteral("DIFFS")) ||
+			tag.startsWith(QStringLiteral("ENUNU")) ||
+			tag.startsWith(QStringLiteral("NEUTRINO")) ||
+			tag.startsWith(QStringLiteral("VOGEN")) ||
+			tag.contains(QStringLiteral("VOICEVOX"));
+}
+static const PhonemizerDef kPhonemizerRegistry[] = {
+	{10, "German Diphone Phonemizer", "DE DIPHONE", "Lotte V", "DE", "GermanDiphonePhonemizer", 3}, // GermanDiphonePhonemizer
+	{11, "German VCCV Phonemizer", "DE VCCV", "Lotte V", "DE", "GermanVCCVPhonemizer", 2}, // GermanVCCVPhonemizer
+	{12, "Default Phonemizer", "DEFAULT", "", "", "DefaultPhonemizer", 3}, // DefaultPhonemizer
+	{13, "DiffSinger Phonemizer", "DIFFS", "", "", "DiffSingerPhonemizer", 3}, // DiffSingerPhonemizer
+	{14, "DiffSinger BRAPA Phonemizer", "DIFFS BRAPA", "HAI-D", "PT", "DiffSingerBrapaPhonemizer", 3}, // DiffSingerBrapaPhonemizer
+	{15, "DiffSinger German Phonemizer", "DIFFS DE", "", "DE", "DiffSingerGermanPhonemizer", 3}, // DiffSingerGermanPhonemizer
+	{16, "DiffSinger German Marzipan Phonemizer", "DIFFS DE MARZ", "", "DE", "DiffSingerGermanMarzipanPhonemizer", 3}, // DiffSingerGermanMarzipanPhonemizer
+	{17, "DiffSinger English Phonemizer", "DIFFS EN", "", "EN", "DiffSingerEnglishPhonemizer", 3}, // DiffSingerEnglishPhonemizer
+	{18, "DiffSinger English+ Phonemizer", "DIFFS EN+", "Cadlaxa", "EN", "DiffSingerARPAPlusEnglishPhonemizer", 3}, // DiffSingerARPAPlusEnglishPhonemizer
+	{19, "DiffSinger Spanish Phonemizer", "DIFFS ES", "", "ES", "DiffSingerSpanishPhonemizer", 3}, // DiffSingerSpanishPhonemizer
+	{20, "DiffSinger Spanish+ Phonemizer", "DIFFS ES+", "", "ES", "DiffSingerSpanishPlusPhonemizer", 3}, // DiffSingerSpanishPlusPhonemizer
+	{21, "DiffSinger Filipino Phonemizer", "DIFFS FIL", "julieraptor", "FIL", "DiffSingerFilipinoPhonemizer", 3}, // DiffSingerFilipinoPhonemizer
+	{22, "DiffSinger Rule-based Filipino Phonemizer", "DIFFS FIL", "UtaUtaUtau", "", "DiffSingerRuleBasedFilipinoPhonemizer", 3}, // DiffSingerRuleBasedFilipinoPhonemizer
+	{23, "DiffSinger French Millefeuille Phonemizer", "DIFFS FR MILLE", "", "FR", "DiffSingerFrenchMillefeuillePhonemizer", 3}, // DiffSingerFrenchMillefeuillePhonemizer
+	{24, "DiffSinger Italian Phonemizer", "DIFFS IT", "", "IT", "DiffSingerItalianPhonemizer", 3}, // DiffSingerItalianPhonemizer
+	{25, "DiffSinger Japanese Phonemizer", "DIFFS JA", "", "JA", "DiffSingerJapanesePhonemizer", 3}, // DiffSingerJapanesePhonemizer
+	{26, "DiffSinger Korean G2P Phonemizer", "DIFFS KO", "Cardroid6", "KO", "DiffSingerKoreanG2PPhonemizer", 3}, // DiffSingerKoreanG2PPhonemizer
+	{27, "DiffSinger Korean Phonemizer", "DIFFS KO", "EX3", "KO", "DiffSingerKoreanPhonemizer", 3}, // DiffSingerKoreanPhonemizer
+	{28, "DiffSinger Portuguese Phonemizer", "DIFFS PT", "", "PT", "DiffSingerPortuguesePhonemizer", 3}, // DiffSingerPortuguesePhonemizer
+	{29, "DiffSinger Rhythmizer Phonemizer", "DIFFS RHY", "", "ZH", "DiffSingerRhythmizerPhonemizer", 3}, // DiffSingerRhythmizerPhonemizer
+	{30, "DiffSinger Russian Phonemizer", "DIFFS RU", "", "RU", "DiffSingerRussianPhonemizer", 3}, // DiffSingerRussianPhonemizer
+	{31, "DiffSinger Thai Phonemizer", "DIFFS TH", "", "TH", "DiffSingerThaiPhonemizer", 3}, // DiffSingerThaiPhonemizer
+	{32, "DiffSinger Ukrainian Phonemizer", "DIFFS UK", "", "UK", "DiffSingerUkrainianPhonemizer", 3}, // DiffSingerUkrainianPhonemizer
+	{33, "DiffSinger Chinese Phonemizer", "DIFFS ZH", "", "ZH", "DiffSingerChinesePhonemizer", 3}, // DiffSingerChinesePhonemizer
+	{34, "DiffSinger Jyutping Phonemizer", "DIFFS ZH-YUE", "", "ZH-YUE", "DiffSingerJyutpingPhonemizer", 3}, // DiffSingerJyutpingPhonemizer
+	{35, "English Arpasing Phonemizer", "EN ARPA", "", "EN", "ArpasingPhonemizer", 2}, // ArpasingPhonemizer
+	{36, "Arpasing+ Phonemizer", "EN ARPA+", "Cadlaxa", "EN", "ArpasingPlusPhonemizer", 2}, // ArpasingPlusPhonemizer
+	{37, "English C+V Phonemizer", "EN C+V", "Cadlaxa", "EN", "EnglishCpVPhonemizer", 3}, // EnglishCpVPhonemizer
+	{38, "English to Japanese Phonemizer", "EN to JA", "TUBS", "EN", "ENtoJAPhonemizer", 3}, // ENtoJAPhonemizer
+	{39, "English VCCV Phonemizer", "EN VCCV", "cubialpha & Mim", "EN", "EnglishVCCVPhonemizer", 2}, // EnglishVCCVPhonemizer
+	{40, "English X-SAMPA phonemizer", "EN X-SAMPA", "Lotte V", "EN", "EnXSampaPhonemizer", 3}, // EnXSampaPhonemizer
+	{4, "English–Japanese Hybrid (Akyra)", "EN-JA Hybrid VCV+VCCV", "Akyra", "EN,JA", "JP+EN VCV+VCCVphenomizer", 4}, // JP+EN VCV+VCCVphenomizer
+	{41, "Enunu Phonemizer", "ENUNU", "", "", "EnunuPhonemizer", 3}, // EnunuPhonemizer
+	{42, "Enunu English Phonemizer", "ENUNU EN", "O3", "EN", "EnunuEnglishPhonemizer", 3}, // EnunuEnglishPhonemizer
+	{43, "Enunu Korean Phonemizer", "ENUNU KO", "EX3", "KO", "EnunuKoreanPhonemizer", 3}, // EnunuKoreanPhonemizer
+	{44, "Enunu Onnx Phonemizer", "ENUNU X", "", "", "EnunuOnnxPhonemizer", 3}, // EnunuOnnxPhonemizer
+	{45, "Enunu Onnx English Phonemizer", "ENUNU X EN", "", "EN", "EnunuOnnxEnglishPhonemizer", 3}, // EnunuOnnxEnglishPhonemizer
+	{46, "Spanish Makkusan Phonemizer", "ES MAKKU", "Lotte V", "ES", "SpanishMakkusanPhonemizer", 3}, // SpanishMakkusanPhonemizer
+	{47, "Spanish Syllable-Based Phonemizer", "ES SYL", "Lotte V", "ES", "SpanishSyllableBasedPhonemizer", 3}, // SpanishSyllableBasedPhonemizer
+	{48, "Spanish to Japanese Phonemizer", "ES to JA", "Lotte V", "ES", "EStoJAPhonemizer", 3}, // EStoJAPhonemizer
+	{49, "Spanish VCCV Phonemizer", "ES VCCV", "Lotte V", "ES", "SpanishVCCVPhonemizer", 2}, // SpanishVCCVPhonemizer
+	{50, "Filipino to Japanese Phonemizer", "FIL to JA", "Cadlaxa", "FIL", "FILtoJAPhonemizer", 3}, // FILtoJAPhonemizer
+	{51, "Filipino Phonemizer", "FIL VCV & CVVC", "Cadlaxa", "FIL", "FilipinoPhonemizer", 2}, // FilipinoPhonemizer
+	{52, "French CVVC Phonemizer", "FR CVVC", "Mim", "FR", "FrenchCVVCPhonemizer", 2}, // FrenchCVVCPhonemizer
+	{53, "French CMUSphinx Phonemizer", "FR SPHINX", "", "FR", "FrenchCMUSphinxPhonemizer", 3}, // FrenchCMUSphinxPhonemizer
+	{54, "French VCCV m2RUg Phonemizer", "FR VCCV", "Mim", "FR", "FrenchVCCVPhonemizer", 2}, // FrenchVCCVPhonemizer
+	{55, "Italian CVVC Phonemizer", "IT CVVC", "DJ-001", "IT", "ItalianCVVCPhonemizer", 2}, // ItalianCVVCPhonemizer
+	{56, "Italian Syllable-Based Phonemizer", "IT SYL", "Lotte V", "IT", "ItalianSyllableBasedPhonemizer", 3}, // ItalianSyllableBasedPhonemizer
+	{2, "Japanese CVVC Phonemizer (legacy)", "JA CVVC", "TUBS", "JA", "JapaneseCVVCPhonemizer", 2}, // JapaneseCVVCPhonemizer
+	{0, "Japanese VCV Phonemizer (legacy)", "JA VCV", "", "JA", "JapaneseVCVPhonemizer", 0}, // JapaneseVCVPhonemizer
+	{1, "Japanese presamp Phonemizer", "JA VCV & CVVC", "Maiko", "JA", "JapanesePresampPhonemizer", 1}, // JapanesePresampPhonemizer
+	{57, "Korean C+V Phonemizer", "KO C+V", "SODAsoo", "KO", "KoreanCPlusVPhonemizer", 3}, // KoreanCPlusVPhonemizer
+	{58, "Korean CBNN Phonemizer", "KO CBNN", "EX3", "KO", "KoreanCBNNPhonemizer", 3}, // KoreanCBNNPhonemizer
+	{59, "Korean CV Phonemizer", "KO CV", "EX3", "KO", "KoreanCVPhonemizer", 3}, // KoreanCVPhonemizer
+	{60, "KoreanCVCPhonemizer", "KO CVC", "NANA", "KO", "KoreanCVCPhonemizer", 2}, // KoreanCVCPhonemizer
+	{61, "Korean CVCCV Phonemizer", "KO CVCCV", "RYUUSEI", "KO", "KoreanCVCCVPhonemizer", 2}, // KoreanCVCCVPhonemizer
+	{62, "Korean CVVC Phonemizer", "KO CVVC", "RYUUSEI & EX3", "KO", "KoreanCVVCStandardPronunciationPhonemizer", 2}, // KoreanCVVCStandardPronunciationPhonemizer
+	{63, "KO to JA Phonemizer", "KO to JA", "Lotte V", "KO", "KOtoJAPhonemizer", 3}, // KOtoJAPhonemizer
+	{64, "Korean VCV Phonemizer", "KO VCV", "ldc", "KO", "KoreanVCVPhonemizer", 0}, // KoreanVCVPhonemizer
+	{65, "Neutrino Label Phonemizer", "NEUTRINO", "", "", "NeutrinoLabelPhonemizer", 3}, // NeutrinoLabelPhonemizer
+	{66, "Polish CVC Phonemizer", "PL CVC", "Heiden.BZR", "PL", "PolishCVCPhonemizer", 2}, // PolishCVCPhonemizer
+	{67, "Brazilian Portuguese CVC Phonemizer", "PT-BR CVC", "HAI-D", "PT", "BrazilianPortugueseCVCPhonemizer", 2}, // BrazilianPortugueseCVCPhonemizer
+	{68, "Russian CVC Phonemizer", "RU CVC", "Heiden.BZR", "RU", "RussianCVCPhonemizer", 2}, // RussianCVCPhonemizer
+	{69, "Russian VCCV Phonemizer", "RU VCCV", "Heiden.BZR", "RU", "RussianVCCVPhonemizer", 2}, // RussianVCCVPhonemizer
+	{70, "Simple Voicevox ENtoJA Phonemizer", "S-VOICEVOX EN to JA", "TUBS & ROKU10SHI", "EN", "SimpleVoicevoxENtoJAPhonemizer", 3}, // SimpleVoicevoxENtoJAPhonemizer
+	{71, "Simple Voicevox Japanese Phonemizer", "S-VOICEVOX JA", "", "JA", "SimpleVoicevoxPhonemizer", 3}, // SimpleVoicevoxPhonemizer
+	{72, "Thai VCCV Phonemizer", "TH VCCV", "PRINTmov", "TH", "ThaiVCCVPhonemizer", 2}, // ThaiVCCVPhonemizer
+	{73, "Turkish CVVC Phonemizer", "TR CVVC", "ise", "TR", "TurkishCVVCPhonemizer", 2}, // TurkishCVVCPhonemizer
+	{74, "Vietnamese CVVC Phonemizer", "VIE CVVC", "Jani Tran", "VI", "VietnameseCVVCPhonemizer", 2}, // VietnameseCVVCPhonemizer
+	{75, "Vietnamese VCV Phonemizer", "VIE VCV", "Jani Tran", "VI", "VietnameseVCVPhonemizer", 0}, // VietnameseVCVPhonemizer
+	{76, "Vietnamese VINA Phonemizer", "VIE VINA", "Jani Tran - Hoang Phuc", "VI", "VietnameseVINAPhonemizer", 3}, // VietnameseVINAPhonemizer
+	{77, "Vogen Chinese Mandarin Phonemizer", "VOGEN ZH", "", "ZH", "VogenMandarinPhonemizer", 3}, // VogenMandarinPhonemizer
+	{78, "Vogen Chinese Yue Phonemizer", "VOGEN ZH-YUE", "", "ZH-YUE", "VogenYuePhonemizer", 3}, // VogenYuePhonemizer
+	{79, "Voicevox Japanese Phonemizer", "VOICEVOX JA", "", "JA", "VoicevoxPhonemizer", 3}, // VoicevoxPhonemizer
+	{80, "Chinese CVV (十月式整音扩张) Phonemizer", "ZH CVV", "", "ZH", "ChineseCVVPhonemizer", 2}, // ChineseCVVPhonemizer
+	{81, "Chinese CVV Plus Phonemizer", "ZH CVV+", "2xxbin", "ZH", "ChineseCVVPlusPhonemizer", 2}, // ChineseCVVPlusPhonemizer
+	{82, "Chinese CVVC Phonemizer", "ZH CVVC", "", "ZH", "ChineseCVVCPhonemizer", 2}, // ChineseCVVCPhonemizer
+	{83, "Presamp Sample Phonemizer", "ZH CVVC", "", "ZH", "PresampSamplePhonemizer", 2}, // PresampSamplePhonemizer
+	{84, "Cantonese CVVC Phonemizer", "ZH-YUE CVVC", "Lotte V", "ZH-YUE", "CantoneseCVVCPhonemizer", 2}, // CantoneseCVVCPhonemizer
+	{85, "Cantonese Syo-Style Phonemizer", "ZH-YUE SYO", "Lotte V", "ZH-YUE", "CantoneseSyoPhonemizer", 3}, // CantoneseSyoPhonemizer
+	{86, "Phenomizer Engine V (VOCALOID4 .ddb)", "VOCALOID4", "Akyra", "JA", "Vocaloid4Phonemizer", 5}, // VOCALOID4 banks (SND segments)
+};
+
+static const PhonemizerDef* phonemizerDefForCode(int code)
+{
+	for (const auto& def : kPhonemizerRegistry)
+		if (def.code == code)
+			return &def;
+	return nullptr;
+}
+
+QVector<UtauInstrument::PhonemizerMenuEntry> UtauInstrument::phonemizerMenuEntries()
+{
+	QVector<PhonemizerMenuEntry> out;
+	for (const auto& def : kPhonemizerRegistry)
+	{
+		if (def.code == 86)
+			continue; // VOCALOID4 phonemizer is not a UTAU-side option (incompatible bank format)
+		const QString tag = QString::fromUtf8(def.tag);
+		if (isAiPhonemizerTag(tag))
+			continue;
+		out.push_back({def.code, QString::fromUtf8(def.name), tag,
+				QString::fromUtf8(def.author), QString::fromUtf8(def.language)});
+	}
+	return out;
+}
+
+int UtauInstrument::phonemizerStrategyForCode(int code)
+{
+	if (code == 3)
+		return 3; // legacy Direct (internal, not in menu)
+	const PhonemizerDef* def = phonemizerDefForCode(code);
+	return def ? def->strategy : 0;
+}
+
+int UtauInstrument::phonemizerCodeForName(const QString& nameOrType)
+{
+	const QString input = nameOrType.trimmed();
+	if (input.isEmpty())
+		return -1;
+	for (const auto& def : kPhonemizerRegistry)
+	{
+		if (input == QString::fromUtf8(def.name) ||
+				input == QString::fromUtf8(def.tag) ||
+				input.endsWith(QString::fromUtf8(def.typeName)))
+			return def.code;
+	}
+	return -1;
+}
+
+// EN-JA hybrid helpers, ported from UtauV's EnJaHybridPhonemizer
+// (Japanese detection + cross-language neighbour vowel proxies).
+static bool isJapaneseLyricHybrid(const QString& lyric)
+{
+	if (lyric.isEmpty())
+		return false;
+	for (const QChar c : lyric)
+	{
+		const ushort u = c.unicode();
+		if ((u >= 0x3040 && u <= 0x309F) || (u >= 0x30A0 && u <= 0x30FF))
+			return true;
+	}
+	return lyric.startsWith(QStringLiteral("ja:"), Qt::CaseInsensitive);
+}
+
+static QString mapJaToEnVowel(const QString& jaLyric, bool tail)
+{
+	static const QMap<QChar, QString> table = {
+			{u'あ', "a"}, {u'か', "a"}, {u'さ', "a"}, {u'た', "a"}, {u'な', "a"},
+			{u'は', "a"}, {u'ま', "a"}, {u'や', "a"}, {u'ら', "a"}, {u'わ', "a"},
+			{u'い', "i"}, {u'き', "i"}, {u'し', "i"}, {u'ち', "i"}, {u'に', "i"},
+			{u'ひ', "i"}, {u'み', "i"}, {u'り', "i"},
+			{u'う', "u"}, {u'く', "u"}, {u'す', "u"}, {u'つ', "u"}, {u'ぬ', "u"},
+			{u'ふ', "u"}, {u'む', "u"}, {u'ゆ', "u"}, {u'る', "u"},
+			{u'え', "e"}, {u'け', "e"}, {u'せ', "e"}, {u'て', "e"}, {u'ね', "e"},
+			{u'へ', "e"}, {u'め', "e"}, {u'れ', "e"},
+			{u'お', "o"}, {u'こ', "o"}, {u'そ', "o"}, {u'と', "o"}, {u'の', "o"},
+			{u'ほ', "o"}, {u'も', "o"}, {u'よ', "o"}, {u'ろ', "o"}, {u'を', "o"},
+			{u'ん', "n"}};
+	if (tail)
+	{
+		for (int i = jaLyric.length() - 1; i >= 0; --i)
+			if (table.contains(jaLyric[i]))
+				return table[jaLyric[i]];
+	}
+	else
+	{
+		for (const QChar c : jaLyric)
+			if (table.contains(c))
+				return table[c];
+	}
+	return QStringLiteral("a");
+}
+
+static QString mapEnToJaVowel(const QString& enLyric, bool tail)
+{
+	auto vowelOf = [](QChar c) -> QString {
+		switch (c.toLower().unicode())
+		{
+		case u'a': return QStringLiteral("\u3042");
+		case u'e': return QStringLiteral("\u3048");
+		case u'i': return QStringLiteral("\u3044");
+		case u'o': return QStringLiteral("\u304A");
+		case u'u': return QStringLiteral("\u3046");
+		default: return QString();
+		}
+	};
+	if (tail)
+	{
+		for (int i = enLyric.length() - 1; i >= 0; --i)
+			if (const QString v = vowelOf(enLyric[i]); !v.isEmpty())
+				return v;
+	}
+	else
+	{
+		for (const QChar c : enLyric)
+			if (const QString v = vowelOf(c); !v.isEmpty())
+				return v;
+	}
+	return QStringLiteral("\u3046");
+}
+
+int UtauInstrument::effectivePhonemizerFor(const QString& lyric) const
+{
+	const int strategy = phonemizerStrategyForCode(m_phonemizer);
+	if (strategy != 4)
+		return strategy;
+	return isJapaneseLyricHybrid(lyric) ? 0 : 2;
+}
+
+void UtauInstrument::setPhonemizer(int phonemizer)
+{
+	m_phonemizer = (phonemizer != 86 && (phonemizer == 3 || phonemizerDefForCode(phonemizer)))
+			? phonemizer : 0;
+	clearPhraseCache();
+	refreshSnapshot();
+}
+
+// --- Alias selection (phonemizer-dependent) -------------------------------
+bool UtauInstrument::selectEntryFor(const UtauVoicebank& bank, const QString& lyric,
+		int midiPitch, const QString& prevLyric, const QString& nextLyric,
+		int posTick, int prevEndTick, int phonemizer, const QString& wantedColorIn,
+		int alternate, const QString& overrideAlias,
+		UtauOtoEntry& entry, QString& matchedTest)
+{
+	Q_UNUSED(nextLyric)
+	const QString wantedColorNorm = utauNormalizeText(wantedColorIn).trimmed();
+	const QString& wantedColor = wantedColorNorm;
+	if (!overrideAlias.isEmpty())
+	{
+		// User phoneme override: forced alias (index 0).
+		const QString ovrAlias = utauNormalizeText(overrideAlias);
+		QStringList tests = {ovrAlias};
+		if (alternate > 0)
+			tests = {ovrAlias + QString::number(alternate), ovrAlias};
+		const bool found = bank.findAliasForTests(tests, midiPitch, wantedColor, entry, matchedTest);
+		return found;
+	}
+	// Phonetic hints: "[...]" in the lyric is extracted and used as the
+	// alias test (Presamp/CVVC: sole test; VCV/Direct: first fallback).
+	// The remaining lyric (hint stripped) drives decomposition.
+	auto stripHint = [](const QString& in, QString* hintOut) {
+		QString out = in;
+		const int open = out.indexOf(QLatin1Char('['));
+		if (open >= 0)
+		{
+			const int close = out.indexOf(QLatin1Char(']'), open);
+			if (close > open)
+			{
+				if (hintOut)
+					*hintOut = out.mid(open + 1, close - open - 1).trimmed();
+				out.remove(open, close - open + 1);
+			}
+		}
+		return out.trimmed();
+	};
+	QString hint;
+	QString prevHint;
+	QString lyricWork = stripHint(utauNormalizeText(lyric), &hint);
+	QString prevWork = stripHint(utauNormalizeText(prevLyric), &prevHint);
+	QString nextWork = stripHint(utauNormalizeText(nextLyric), nullptr);
+	Q_UNUSED(nextWork)
+	if (phonemizer == 1)
+	{
+		// Presamp [REPLACE]: exact whole-lyric substitutions (ini map,
+		// or the small built-in kana defaults when the bank has none).
+		auto applyReplace = [&bank](const QString& in) {
+			const auto& map = bank.presampReplace();
+			if (!map.isEmpty())
+			{
+				const auto it = map.constFind(in);
+				return it != map.constEnd() ? it.value() : in;
+			}
+			if (in == QStringLiteral("を")) return QStringLiteral("お");
+			if (in == QStringLiteral("ぢ")) return QStringLiteral("じ");
+			if (in == QStringLiteral("づ")) return QStringLiteral("ず");
+			return in;
+		};
+		lyricWork = applyReplace(lyricWork);
+		prevWork = applyReplace(prevWork);
+		nextWork = applyReplace(nextWork);
+	}
+
+	// Neighbour = previous note in the same phrase: adjacent OR
+	// overlapping (PhonemizerRunner), any positive gap breaks legato.
+	const bool legato = (!prevLyric.isEmpty() && prevEndTick >= posTick);
+	// OU: the previous neighbour's vowel comes from its phonetic
+	// hint when it has one, else its lyric.
+	const QString prevForVowel = !prevHint.isEmpty() ? prevHint : prevWork;
+	const QString prevVowel = legato ? vowelFromLyric(prevForVowel) : QString();
+	QStringList tests;
+	bool hintOnly = false;
+	if (!hint.isEmpty() && (phonemizer == 1 || phonemizer == 2))
+	{
+		// Presamp/CVVC: hint replaces the lyric as the sole test
+		// (ParseLyricFromNote returns the hint when present).
+		tests = {hint};
+		hintOnly = true;
+	}
+	else if (phonemizer == 3)
+	{
+		// Direct lyric lookup
+		tests = {lyricWork};
+		if (!hint.isEmpty())
+			tests.prepend(hint);
+	}
+	else if (phonemizer == 2)
+	{
+		// Japanese CVVC (legacy), main phoneme only (trailing VC is
+		// inserted separately by the snapshot builder).
+		if (!legato)
+			tests = {QStringLiteral("- ") + lyricWork, lyricWork};
+		else if (utauPlainVowels().contains(lyricWork) || utauNonVowels().contains(lyricWork))
+		{
+			if (!prevVowel.isEmpty())
+				tests = {prevVowel + QLatin1Char(' ') + lyricWork,
+						QStringLiteral("* ") + lyricWork, lyricWork};
+			else
+				// Prev has no vowel (breath/R): OU emits no tests and
+				// falls through to the raw lyric.
+				tests = {lyricWork};
+		}
+		else
+			tests = {QStringLiteral("* ") + lyricWork, lyricWork};
+		if (!hint.isEmpty())
+			tests.prepend(hint);
+	}
+	else if (phonemizer == 1)
+	{
+		// Japanese Presamp main phoneme (pads from presamp.ini or
+		// defaults). Branch order follows JapanesePresampPhonemizer.cs.
+		const QString& vcvpad = bank.presampVcvPad();
+		const QString& vcpad = bank.presampVcpad();
+		const QString initial = QStringLiteral("-") + vcvpad + lyricWork;
+		const QString cfLyric = QStringLiteral("*") + vcpad + lyricWork;
+		const QChar dot(0x30FB); // ・
+		QString vowelUpper;
+		for (const QChar c : lyricWork)
+		{
+			if (QStringLiteral("あいうえおんン").contains(c))
+			{
+				vowelUpper = QString(c);
+				break;
+			}
+		}
+		const QStringList glottalCVtests = {
+				QString(dot) + vcpad + vowelUpper, QString(dot) + vowelUpper,
+				vowelUpper + dot,
+				QStringLiteral("-") + vcvpad + vowelUpper + dot,
+				QStringLiteral("-") + vcvpad + vowelUpper,
+				initial, lyricWork, vowelUpper};
+		const QRegularExpression glottalVcRe(
+				QStringLiteral("[aiueonN]") + QRegularExpression::escape(vcpad) +
+				QStringLiteral("・$"));
+
+		if (!legato)
+		{
+			// Phrase start.
+			if (lyricWork.contains(dot))
+			{
+				tests = {QStringLiteral("-") + vcvpad + vowelUpper + dot,
+						QString(dot) + vcpad + vowelUpper, vowelUpper + dot,
+						QString(dot) + vowelUpper,
+						QStringLiteral("-") + vcvpad + vowelUpper,
+						initial, lyricWork};
+			}
+			else
+				tests = {initial, lyricWork};
+		}
+		else
+		{
+			const auto prevDecomp = decomposeLyric(bank, prevWork);
+			const auto curDecomp = decomposeLyric(bank, lyricWork);
+			const bool prevIsGlottalVC = (prevWork == QString(dot)) ||
+					glottalVcRe.match(prevWork).hasMatch();
+			if (prevIsGlottalVC)
+			{
+				tests = glottalCVtests;
+			}
+			else if (prevWork.contains(QChar(0x3063))) // っ (sokuon prev)
+			{
+				tests = {lyricWork, initial};
+			}
+			else if (lyricWork.contains(dot) && glottalVcRe.match(lyricWork).hasMatch())
+			{
+				tests = {lyricWork};
+			}
+			else if (lyricWork == QString(dot) && prevDecomp.hasVowel)
+			{
+				tests = {prevDecomp.vowel + vcpad + QString(dot), lyricWork};
+			}
+			else if (lyricWork.contains(dot) && prevDecomp.hasVowel)
+			{
+				tests = {prevDecomp.vowel + vcvpad + lyricWork,
+						prevDecomp.vowel + vcvpad + vowelUpper + dot,
+						prevDecomp.vowel + vcvpad + dot + vowelUpper};
+				tests += glottalCVtests;
+			}
+			else if (lyricWork.contains(dot) && prevDecomp.hasConsonant)
+			{
+				tests = glottalCVtests;
+			}
+			else if (curDecomp.isPriority)
+			{
+				tests = {lyricWork, initial};
+			}
+			else if (lyricWork == QStringLiteral("っ") && prevDecomp.hasVowel)
+			{
+				// Sokuon as current note: closure slice before plain っ.
+				tests = {prevDecomp.vowel + vcvpad + lyricWork,
+						prevDecomp.vowel + vcpad + lyricWork, lyricWork};
+				const auto nextDecomp = decomposeLyric(bank, nextWork);
+				if (nextDecomp.hasConsonant)
+				{
+					tests.insert(2, prevDecomp.vowel + vcpad + nextDecomp.consonant);
+				}
+			}
+			else if (prevDecomp.hasVowel)
+			{
+				tests = {prevDecomp.vowel + vcvpad + lyricWork,
+						prevDecomp.vowel + vcpad + lyricWork, cfLyric, lyricWork};
+			}
+			else if (prevDecomp.hasConsonant)
+			{
+				// Prev decomposed with consonant but no vowel.
+				tests = {lyricWork, initial};
+			}
+			else
+			{
+				// Prev does not decompose (R, breath, ...).
+				tests = {initial, lyricWork};
+			}
+		}
+		if (!hint.isEmpty())
+			tests.prepend(hint);
+	}
+	else if (phonemizer == 5)
+	{
+		// VOCALOID4: the lyric decomposes to romaji consonant+vowel;
+		// bank aliases are X-SAMPA phonemes (stationary samples) and
+		// "prev curr" articulations (some carrying #2/#6 style
+		// suffix variants). Prefer the articulation containing this
+		// syllable's onset, then the VC transition into the
+		// consonant, then stationary phonemes. Long-vowel mark is
+		// stripped so the vowel comes from the preceding kana.
+		QString work = lyricWork;
+		while (work.endsWith(QChar(0x30FC)))
+			work.chop(1);
+		const auto curDecomp = decomposeLyric(bank, work);
+		QString cPhon = vocaloidConsonantPhoneme(curDecomp.consonant, curDecomp.vowel);
+		QString vPhon = curDecomp.hasVowel ? vocaloidVowelPhoneme(curDecomp.vowel) : QString();
+		if (!curDecomp.hasVowel && curDecomp.consonant == QLatin1String("n"))
+		{
+			vPhon = QStringLiteral("N");
+			cPhon.clear();
+		}
+		QString prevPhon;
+		if (legato)
+		{
+			const auto pv = decomposeLyric(bank, prevWork);
+			prevPhon = pv.hasVowel ? vocaloidVowelPhoneme(pv.vowel)
+				: vocaloidConsonantPhoneme(pv.consonant, pv.vowel);
+		}
+		auto artVariants = [](const QString& a, const QString& b) {
+			return QStringList{a + QLatin1Char(' ') + b,
+					a + QStringLiteral("#2 ") + b, a + QStringLiteral("#6 ") + b,
+					a + QLatin1Char(' ') + b + QStringLiteral("#2"),
+					a + QLatin1Char(' ') + b + QStringLiteral("#6")};
+		};
+		QString altC = cPhon;
+		if (altC.endsWith(QLatin1Char('\'')))
+			altC.chop(1);
+		if (!cPhon.isEmpty() && !vPhon.isEmpty())
+		{
+			tests = artVariants(cPhon, vPhon);
+			if (altC != cPhon)
+				tests += artVariants(altC, vPhon);
+			// Bank gaps: "ni" has no n/n' diphone (the syllabic
+			// N + i articulation is the closest recorded transition);
+			// "hi" lives on the palatal fricative h\ in most banks.
+			// Both exact-match ahead of stationary fallbacks.
+			if (cPhon == QLatin1String("n") && vPhon == QLatin1String("i"))
+				tests += artVariants(QStringLiteral("N"), vPhon);
+			if (cPhon == QLatin1String("h") && vPhon == QLatin1String("i"))
+				tests += artVariants(QStringLiteral("h\\"), vPhon);
+			// Own-vowel stationary fallback ranks ahead of the
+			// prevVC diphone: as a main phone the VC segment would
+			// sing the previous vowel and lose this syllable's
+			// vowel entirely. The consonant still arrives via the
+			// previous note's trailing VC.
+			tests += {cPhon, vPhon, cPhon + vPhon};
+			if (!prevPhon.isEmpty())
+				tests += artVariants(prevPhon, cPhon);
+			tests += {lyricWork};
+		}
+		else if (!vPhon.isEmpty())
+		{
+			if (!prevPhon.isEmpty())
+				tests += artVariants(prevPhon, vPhon);
+			tests += {vPhon, lyricWork};
+		}
+		else if (!cPhon.isEmpty())
+		{
+			if (!prevPhon.isEmpty())
+				tests += artVariants(prevPhon, cPhon);
+			tests += {cPhon, lyricWork};
+		}
+		else
+			tests = {lyricWork};
+		if (!hint.isEmpty())
+			tests.prepend(hint);
+	}
+	else if (!prevVowel.isEmpty())
+	{
+		// Japanese VCV (legacy)
+		tests = {prevVowel + QLatin1Char(' ') + lyricWork, QStringLiteral("* ") + lyricWork,
+				lyricWork, QStringLiteral("- ") + lyricWork};
+		if (!hint.isEmpty())
+			tests.prepend(hint);
+	}
+	else
+	{
+		tests = {QStringLiteral("- ") + lyricWork, lyricWork};
+		if (!hint.isEmpty())
+			tests.prepend(hint);
+	}
+
+	const QString kanaLyric = romajiToKana(lyricWork);
+	if (!hintOnly && kanaLyric != lyricWork)
+	{
+		// Kana variants first: Japanese banks alias-match on kana
+		// syllables, and loose romaji tests (e.g. plain "i") can
+		// otherwise hit unrelated slices whose core merely starts
+		// with that letter (e.g. "i あ" sounding like "ia").
+		// Replace only the trailing lyric occurrence (tests are built
+		// as prefix + lyric; a global replace would also rewrite a
+		// prevVowel letter identical to a one-letter lyric).
+		QStringList kanaTests;
+		for (const auto& t : tests)
+		{
+			QString converted = t;
+			if (converted.endsWith(lyricWork))
+				converted.replace(converted.length() - lyricWork.length(), lyricWork.length(), kanaLyric);
+			kanaTests.append(converted);
+		}
+		tests = kanaTests + tests;
+	}
+
+	if (alternate > 0)
+	{
+		// OU checkOtoUntilHit tries test+alt before test, per test.
+		QStringList expanded;
+		for (const auto& t : tests)
+		{
+			expanded.append(t + QString::number(alternate));
+			expanded.append(t);
+		}
+		tests = expanded;
+	}
+
+	if (!hintOnly)
+	{
+		// Kana-script variants (hiragana <-> katakana) appended after
+		// every primary test: banks whose aliases use the other
+		// script still match, without ever preempting a primary hit.
+		QStringList variants;
+		for (const auto& t : tests)
+		{
+			QString v;
+			v.reserve(t.size());
+			for (const QChar c : t)
+			{
+				const ushort u = c.unicode();
+				if (u >= 0x3041 && u <= 0x3096)
+					v += QChar(u + 0x60);
+				else if (u >= 0x30A1 && u <= 0x30F6)
+					v += QChar(u - 0x60);
+				else
+					v += c;
+			}
+			if (v != t && !tests.contains(v) && !variants.contains(v))
+				variants.append(v);
+		}
+		tests += variants;
+	}
+
+	const bool found = bank.findAliasForTests(tests, midiPitch, wantedColor, entry, matchedTest);
+	if (!found)
+	{
+		// Log every distinct failing lyric/pitch/color exactly once
+		// (never capped away): a silent note must always be
+		// diagnosable from the console, however rare it is.
+		static std::mutex missMutex;
+		static QSet<QString> missLogged;
+		const QString missKey = lyric + QLatin1Char('|') + QString::number(midiPitch) +
+				QLatin1Char('|') + wantedColor;
+		std::lock_guard<std::mutex> locker(missMutex);
+		if (!missLogged.contains(missKey))
+		{
+			missLogged.insert(missKey);
+			qWarning("[UTAU] no alias for lyric '%s' (pitch %d, color '%s', phonemizer %d)",
+					qPrintable(lyric), midiPitch, qPrintable(wantedColor), phonemizer);
+		}
+	}
+	return found;
+}
+
+UtauInstrument::TempoMap UtauInstrument::buildTempoMap(double ticksPerQuarter)
+{
+	TempoMap map;
+	map.ticksPerQuarter = ticksPerQuarter > 0 ? ticksPerQuarter : 48;
+	double baseBpm = 120.0;
+	if (auto* song = Engine::getSong())
+	{
+		baseBpm = song->tempoModel().value() > 0 ? song->tempoModel().value() : 120.0;
+		// Find the existing tempo automation clip without creating one.
+		AutomationClip* tempoClip = nullptr;
+		if (auto* at = song->globalAutomationTrack())
+		{
+			for (Clip* c : at->getClips())
+			{
+				auto* a = dynamic_cast<AutomationClip*>(c);
+				if (!a)
+					continue;
+				for (const auto& obj : a->objects())
+				{
+					if (obj.data() == &song->tempoModel())
+					{
+						tempoClip = a;
+						break;
+					}
+				}
+				if (tempoClip)
+					break;
+			}
+		}
+		if (tempoClip && tempoClip->hasAutomation())
+		{
+			map.isLinear = tempoClip->progressionType() == AutomationClip::ProgressionType::Linear;
+			for (auto it = tempoClip->getTimeMap().constBegin();
+					it != tempoClip->getTimeMap().constEnd(); ++it)
+			{
+				map.segTicks.push_back(it.key());
+				map.segBpms.push_back(std::max(1.0, (double)it.value().getInValue()));
+			}
+		}
+	}
+	if (map.segTicks.isEmpty())
+	{
+		map.segTicks.push_back(0);
+		map.segBpms.push_back(baseBpm);
+		map.isLinear = false;
+	}
+	// Cumulative ms at each segment start.
+	map.segMs.assign(map.segTicks.size(), 0);
+	auto segMsPerTick = [&map](int i) {
+		return 60000.0 / map.segBpms[i] / map.ticksPerQuarter;
+	};
+	// Before the first segment, extrapolate with its bpm from tick 0.
+	map.segMs[0] = map.segTicks[0] * segMsPerTick(0);
+	for (size_t i = 1; i < map.segTicks.size(); ++i)
+	{
+		const double dt = map.segTicks[i] - map.segTicks[i - 1];
+		double avgBpm = map.segBpms[i - 1];
+		if (map.isLinear)
+			avgBpm = (map.segBpms[i - 1] + map.segBpms[i]) / 2;
+		map.segMs[i] = map.segMs[i - 1] + dt * 60000.0 / avgBpm / map.ticksPerQuarter;
+	}
+	return map;
+}
+
+UtauInstrument::TempoMap UtauInstrument::tempoMapForSnapshot(double ticksPerQuarter) const
+{
+	std::lock_guard<std::mutex> lock(m_tempoCacheMutex);
+	uint64_t sig = 1469598103934665603ULL;
+	auto mix = [&sig](uint64_t v) { sig ^= v; sig *= 1099511628211ULL; };
+	auto mixD = [&mix](double d) { uint64_t u = 0; std::memcpy(&u, &d, sizeof(u)); mix(u); };
+	mixD(ticksPerQuarter);
+	if (auto* song = Engine::getSong())
+	{
+		mixD(song->tempoModel().value());
+		if (auto* at = song->globalAutomationTrack())
+		{
+			for (Clip* c : at->getClips())
+			{
+				auto* a = dynamic_cast<AutomationClip*>(c);
+				if (!a)
+					continue;
+				bool isTempo = false;
+				for (const auto& obj : a->objects())
+					if (obj.data() == &song->tempoModel()) { isTempo = true; break; }
+				if (!isTempo)
+					continue;
+				mix(a->hasAutomation() ? 1 : 0);
+				mix((uint64_t)(int)a->progressionType());
+				for (auto it = a->getTimeMap().constBegin(); it != a->getTimeMap().constEnd(); ++it)
+				{
+					mix((uint64_t)(int64_t)it.key());
+					mixD(it.value().getInValue());
+				}
+				break;
+			}
+		}
+	}
+	if (m_cachedTempoValid && sig == m_cachedTempoSig)
+		return m_cachedTempoMap;
+	TempoMap map = buildTempoMap(ticksPerQuarter);
+	m_cachedTempoMap = map;
+	m_cachedTempoSig = sig;
+	m_cachedTempoValid = true;
+	return map;
+}
+
+double UtauInstrument::TempoMap::bpmAt(double tick) const
+{
+	if (segTicks.isEmpty())
+		return 120.0;
+	int idx = 0;
+	for (int i = 0; i < (int)segTicks.size(); ++i)
+		if (tick >= segTicks[i])
+			idx = i;
+	if (isLinear && idx + 1 < (int)segTicks.size() && tick > segTicks[idx])
+	{
+		const double span = segTicks[idx + 1] - segTicks[idx];
+		if (span > 0)
+		{
+			const double t = (tick - segTicks[idx]) / span;
+			return segBpms[idx] + (segBpms[idx + 1] - segBpms[idx]) * t;
+		}
+	}
+	return segBpms[idx];
+}
+
+double UtauInstrument::TempoMap::tickToMs(double tick) const
+{
+	if (segTicks.isEmpty())
+		return tick * 60000.0 / 120.0 / ticksPerQuarter;
+	int idx = 0;
+	for (int i = 0; i < (int)segTicks.size(); ++i)
+		if (tick >= segTicks[i])
+			idx = i;
+	const double dt = tick - segTicks[idx];
+	if (isLinear && idx + 1 < (int)segTicks.size())
+	{
+		// Integral of the linear bpm ramp from seg start to tick.
+		const double span = segTicks[idx + 1] - segTicks[idx];
+		const double b0 = segBpms[idx];
+		const double b1 = segBpms[idx + 1];
+		// ms = ∫ 60000/(bpm(t)*tpq) dt, bpm linear: (60000*span/(tpq*(b1-b0))) * ln(b1/b0)
+		const double bAt = b0 + (b1 - b0) * (span > 0 ? dt / span : 0);
+		if (std::abs(b1 - b0) < 1e-9 || bAt <= 0 || b0 <= 0)
+			return segMs[idx] + dt * 60000.0 / b0 / ticksPerQuarter;
+		return segMs[idx] + 60000.0 * span / (ticksPerQuarter * (b1 - b0)) *
+				std::log(bAt / b0);
+	}
+	return segMs[idx] + dt * 60000.0 / segBpms[idx] / ticksPerQuarter;
+}
+
+double UtauInstrument::TempoMap::msToTick(double ms) const
+{
+	if (segTicks.isEmpty())
+		return ms * 120.0 * ticksPerQuarter / 60000.0;
+	// Invert via segment search on segMs (monotonic), then refine.
+	int idx = 0;
+	for (int i = 0; i < (int)segMs.size(); ++i)
+		if (ms >= segMs[i])
+			idx = i;
+	double lo = segTicks[idx];
+	double hi = segTicks[idx] + 1;
+	if (idx + 1 < (int)segTicks.size())
+		hi = segTicks[idx + 1];
+	else
+		hi = segTicks[idx] + std::max(1.0, (ms - segMs[idx]) * segBpms[idx] * ticksPerQuarter / 60000.0 + 1);
+	for (int iter = 0; iter < 24; ++iter)
+	{
+		const double mid = (lo + hi) / 2;
+		if (tickToMs(mid) < ms)
+			lo = mid;
+		else
+			hi = mid;
+	}
+	return (lo + hi) / 2;
+}
+
+double UtauInstrument::pitdCentsAt(double absTick) const
+{
+	const auto cit = m_partCurves.constFind(QStringLiteral("pitd"));
+	if (cit == m_partCurves.constEnd() || cit->isEmpty())
+		return 0;
+	const auto& curve = cit.value();
+	if (absTick < curve.firstKey() || absTick > curve.lastKey())
+		return 0;
+	auto it = curve.upperBound(absTick);
+	if (it == curve.constBegin())
+		return it.value();
+	--it;
+	if (it.key() == absTick)
+		return it.value();
+	auto nx = std::next(it);
+	if (nx == curve.constEnd())
+		return 0;
+	const double span = nx.key() - it.key();
+	if (span <= 0)
+		return it.value();
+	return it.value() + (nx.value() - it.value()) * (absTick - it.key()) / span;
+}
+
+std::vector<int> UtauInstrument::buildPitchBend(const Note* note, double durationMs,
+		int noteStartTick, const TempoMap& tempoMap,
+		double prevAdjTone, bool prevContiguous, double* bendStartOut) const
+{
+	std::vector<int> bend;
+	if (!note)
+		return bend;
+	const double startMs = tempoMap.tickToMs(noteStartTick);
+	const double currAdjTone = note->key() + note->tuningCents() / 100.0;
+
+	// Pitch-point evaluation (OU RenderPhrase semantics, per note).
+	struct EvalPoint { double xMs, yCents; char shape; };
+	QVector<EvalPoint> points;
+	points.reserve(note->pitchPoints().size());
+	for (const auto& p : note->pitchPoints())
+		points.push_back({p.xMs, p.y * 10.0, p.shape});
+	const int origCount = points.size();
+	if (!points.isEmpty() && note->pitchSnapFirst())
+	{
+		points[0].yCents = prevContiguous ? (prevAdjTone - currAdjTone) * 100.0 : 0.0;
+	}
+	bool appendedEnd = false;
+	if (!points.isEmpty())
+	{
+		if (points.first().xMs > 0)
+			points.prepend({0, points.first().yCents, 'l'});
+		if (points.last().xMs < durationMs)
+		{
+			points.append({durationMs, points.last().yCents, 'l'});
+			appendedEnd = true;
+		}
+	}
+	// Bend array covers [bendStart, durationMs]: negative bendStart
+	// keeps the pre-note half of portamento glides (points with
+	// x < 0) instead of clipping them at the note boundary.
+	const double bendStart = (m_portamentoMode != 1 || points.isEmpty())
+		? 0.0
+		: std::min(0.0, points.first().xMs);
+	if (bendStartOut)
+	{
+		*bendStartOut = bendStart;
+	}
+	const int count = std::max(1, (int)std::ceil((durationMs - bendStart) / 5.0));
+	bend.assign(count, 0);
+	auto pitchDelta = [&points, origCount, appendedEnd](double tMs) {
+		if (points.isEmpty())
+			return 0.0;
+		if (tMs <= points.first().xMs)
+			return points.first().yCents;
+		for (int i = 0; i + 1 < points.size(); ++i)
+		{
+			if (tMs >= points[i].xMs && tMs < points[i + 1].xMs)
+			{
+				const bool rightAuto = appendedEnd && (i + 1 == points.size() - 1);
+				if (points[i].shape == 'p' && origCount > 2 && !rightAuto &&
+						points[i].xMs != points[i + 1].xMs)
+				{
+					const auto& p_1 = i > 0 ? points[i - 1] : points[i];
+					const auto& p0 = points[i];
+					const auto& p1 = points[i + 1];
+					const auto& p2 = (i + 2 < points.size()) ? points[i + 2] : points[i + 1];
+					const double m0 = (p1.yCents - p_1.yCents) * (p1.xMs - p0.xMs) /
+							std::max(1e-9, p1.xMs - p_1.xMs);
+					const double m1 = (p2.yCents - p0.yCents) * (p1.xMs - p0.xMs) /
+							std::max(1e-9, p2.xMs - p0.xMs);
+					const double a = 2 * p0.yCents - 2 * p1.yCents + m0 + m1;
+					const double b = -3 * p0.yCents + 3 * p1.yCents - 2 * m0 - m1;
+					const double t = (tMs - p0.xMs) / (p1.xMs - p0.xMs);
+					return ((a * t + b) * t + m0) * t + p0.yCents;
+				}
+				const double x0 = points[i].xMs, x1 = points[i + 1].xMs;
+				const double y0 = points[i].yCents, y1 = points[i + 1].yCents;
+				if (x1 - x0 < 0.001)
+					return y1;
+				const double t = (tMs - x0) / (x1 - x0);
+				switch (points[i].shape)
+				{
+				case 'i': return y0 + (y1 - y0) * (1.0 - std::cos(t * 3.141592653589793 / 2));
+				case 'o': return y0 + (y1 - y0) * std::sin(t * 3.141592653589793 / 2);
+				case 'l': return y0 + (y1 - y0) * t;
+				default: return y0 + (y1 - y0) * (1.0 - std::cos(t * 3.141592653589793)) / 2;
+				}
+			}
+		}
+		return points.last().yCents;
+	};
+
+	auto* detuneClip = (note->detuning() && note->detuning()->automationClip())
+			? note->detuning()->automationClip() : nullptr;
+	for (int i = 0; i < count; ++i)
+	{
+		const double tMs = bendStart + i * 5.0;
+		double cents = note->tuningCents() + pitchDelta(tMs);
+		const double absTick = tempoMap.msToTick(startMs + tMs);
+		cents += pitdCentsAt(absTick);
+		if (detuneClip)
+		{
+			const double tick = absTick - noteStartTick;
+			cents += detuneClip->valueAt(TimePos((int)std::lround(tick))) * 100.0f;
+		}
+		bend[i] = std::clamp((int)std::lround(cents), -2048, 2047);
+	}
+	return bend;
+}
+
+// MOD+ (RenderPhrase.cs:406-477, ms-domain form): .frq tone-difference
+// layer under the phrase pitch, scaled by the phone's mod+ value with
+// envelope fades at adjacent boundaries.
+double UtauInstrument::modPlusCentsAt(const Phrase& phrase, double absMs) const
+{
+	const PhrasePhone* phone = nullptr;
+	int idx = -1;
+	for (int i = 0; i < phrase.phones.size(); ++i)
+	{
+		if (absMs >= phrase.phones[i].positionMs)
+		{
+			phone = &phrase.phones[i];
+			idx = i;
+		}
+		else
+			break;
+	}
+	if (!phone && !phrase.phones.isEmpty())
+	{
+		phone = &phrase.phones.first();
+		idx = 0;
+	}
+	if (!phone || phone->modp == 0)
+		return 0;
+
+	const auto frq = m_bank.frqToneDiffFor(phone->entry);
+	if (!frq.loaded)
+		return 0;
+
+	const double stretch = phoneStretch(phone->velocity);
+	const double frqFrameMs = (double)frq.hopSize * 1000.0 / 44100.0;
+	if (frqFrameMs <= 0)
+		return 0;
+	const double modStartMs = phone->positionMs -
+			std::min(phone->preutterMs, phone->entry.preutteranceMs * stretch);
+	const double startStretchMs = phone->positionMs +
+			(phone->entry.consonantMs - phone->entry.preutteranceMs) * stretch;
+	const double endMs = phone->positionMs + phone->durationMs -
+			(phone->tailIntrudeMs - phone->tailOverlapMs);
+	if (absMs < modStartMs || absMs > endMs)
+		return 0;
+
+	auto sampleDiff = [](const QVector<double>& arr, double pt) {
+		if (arr.isEmpty())
+			return 0.0;
+		pt = std::clamp(pt, 0.0, (double)arr.size() - 1);
+		const int lo = (int)std::floor(pt);
+		const int hi = std::min(lo + 1, (int)arr.size() - 1);
+		const double f = pt - lo;
+		return arr[lo] * (1.0 - f) + arr[hi] * f;
+	};
+
+	double stretchFactor = 1;
+	if (!frq.stretch.isEmpty() &&
+			frq.stretch.size() * frqFrameMs < (endMs - startStretchMs) &&
+			frq.stretch.size() * frqFrameMs > 0)
+		stretchFactor = (endMs - startStretchMs) / (frq.stretch.size() * frqFrameMs);
+
+	double diffSemi;
+	if (absMs >= startStretchMs)
+		diffSemi = sampleDiff(frq.stretch, (absMs - startStretchMs) / frqFrameMs / stretchFactor);
+	else
+		diffSemi = sampleDiff(frq.fix,
+				frq.fix.size() + (absMs - startStretchMs) / frqFrameMs / stretch);
+	diffSemi *= phone->modp / 100.0;
+
+	// Envelope fades at adjacent boundaries (OU Fade()).
+	const double envSpan = phone->envelope[4][0] - phone->envelope[0][0];
+	if (envSpan > 0 && endMs > modStartMs)
+	{
+		const double pct = (absMs - modStartMs) / (endMs - modStartMs);
+		const double env1x = (phone->envelope[1][0] - phone->envelope[0][0]) / envSpan;
+		const double env3x = (phone->envelope[3][0] - phone->envelope[0][0]) / envSpan;
+		const bool prevAdjacent = idx > 0 &&
+				phrase.phones[idx - 1].endMs >= phone->positionMs - 0.5;
+		const bool nextAdjacent = idx + 1 < phrase.phones.size() &&
+				phrase.phones[idx + 1].positionMs <= phone->endMs + 0.5;
+		if (prevAdjacent && pct < env1x && env1x > 0)
+			diffSemi *= std::clamp(100.0 * pct / env1x, 0.0, 100.0) / 100.0;
+		if (nextAdjacent && pct > env3x && env3x < 1)
+			diffSemi *= std::clamp(100.0 * (1.0 - pct) / (1.0 - env3x), 0.0, 100.0) / 100.0;
+	}
+	return diffSemi * 100.0;
+}
+
+double UtauInstrument::pitchCentsAt(const Phrase& phrase, double absMs) const
+{
+	if (phrase.notes.isEmpty())
+		return 6000.0;
+	const SnapNote* note = &phrase.notes.first();
+	for (const auto& cand : phrase.notes)
+	{
+		if (absMs >= cand.startMs + cand.bendStartMs)
+			note = &cand;
+		else
+			break;
+	}
+	double detune = 0.0;
+	if (!note->detuneCents.empty())
+	{
+		double rel = std::max(0.0, absMs - note->startMs - note->bendStartMs);
+		const double idx = rel / 5.0;
+		const size_t i = (size_t)idx;
+		const double frac = idx - (double)i;
+		if (i >= note->detuneCents.size())
+			detune = note->detuneCents.back();
+		else if (i + 1 < note->detuneCents.size())
+			detune = note->detuneCents[i] * (1.0 - frac) + note->detuneCents[i + 1] * frac;
+		else
+			detune = note->detuneCents[i];
+	}
+	double cents = note->pitch * 100.0 + detune;
+	if (note->vibLength > 0)
+	{
+		const double relMs = std::max(0.0, absMs - note->startMs);
+		const double durMs = std::max(1.0, note->endMs - note->startMs);
+		cents += evalVibratoCents(note->vibLength, note->vibPeriod, note->vibDepth,
+				note->vibIn, note->vibOut, note->vibShift, note->vibDrift, relMs, durMs);
+	}
+	cents += modPlusCentsAt(phrase, absMs);
+	return cents;
+}
+
+double UtauInstrument::songPosMs() const
+{
+	auto* song = Engine::getSong();
+	if (!song)
+		return m_outputPosMs;
+	// Elapsed timeline seconds are accumulated by the core under tempo
+	// automation (unlike ticks*framesPerTick at the current tempo).
+	const auto& timeline = song->getTimeline(song->playMode());
+	double ms = timeline.getElapsedSeconds() * 1000.0;
+	if (song->playMode() == Song::PlayMode::MidiClip)
+	{
+		// Preview timeline ticks are clip-relative, but snapshot
+		// phrases are in absolute song time: add the clip's offset
+		// (converted through the tempo map).
+		if (auto* clip = song->midiClipToPlay())
+		{
+			const int tpq = song->getPlayPos().ticksPerBeat(song->getTimeSigModel());
+			const TempoMap map = tempoMapForSnapshot(tpq > 0 ? tpq : 48);
+			ms += map.tickToMs(clip->startPosition().getTicks());
+		}
+	}
+	return ms;
+}
+
+// --- Snapshot / phrase building (GUI thread) ------------------------------
+bool UtauInstrument::isTrackAudible() const
+{
+	const auto* track = instrumentTrack();
+	return track && !track->isMuted();
+}
+
+void UtauInstrument::refreshSnapshot()
+{
+	std::lock_guard<std::mutex> buildLock(m_buildMutex);
+	struct SnapTimer {
+		QElapsedTimer t;
+		SnapTimer() { t.start(); }
+		~SnapTimer() {
+			if (qEnvironmentVariableIsSet("UTAMS_TIMING") && t.elapsed() > 16)
+				qWarning("[TIMING] refreshSnapshot: %lldms", t.elapsed());
+		}
+	} snapTimer;
+	// During export the snapshot is frozen: export plays the
+	// snapshot it started with; rebuilding mid-export races the
+	// inline renders (and crashed GUI exports).
+	if (auto* song = Engine::getSong(); song && song->isExporting())
+	{
+		std::lock_guard<std::mutex> lock(m_snapshotMutex);
+		if (m_snapshot && !m_snapshot->phrases.isEmpty())
+			return;
+	}
+	// Not loaded or muted: keep an empty snapshot and queue no renders.
+	// The phrase cache is retained, so unmuting is instant.
+	if (!m_bank.isLoaded() || !isTrackAudible())
+	{
+		bool changed = false;
+		{
+			std::lock_guard<std::mutex> lock(m_snapshotMutex);
+			if (m_snapshot && !m_snapshot->phrases.isEmpty())
+			{
+				m_snapshot = std::make_shared<const Snapshot>();
+				m_phonemeTimeline.clear();
+				++m_snapshotVersion;
+				changed = true;
+			}
+		}
+		if (changed)
+		{
+			{
+				std::lock_guard<std::mutex> wlock(m_workerMutex);
+				m_queuedVersion = m_snapshotVersion.load();
+			}
+			m_workerCv.notify_all();
+		}
+		return;
+	}
+	auto* track = instrumentTrack();
+	if (!track)
+		return;
+
+	int ticksPerQuarter = 48;
+	if (auto* song = Engine::getSong())
+		ticksPerQuarter = song->getPlayPos().ticksPerBeat(song->getTimeSigModel());
+	if (ticksPerQuarter <= 0)
+		ticksPerQuarter = 48;
+	// Tempo map (automation clip segments or constant base tempo):
+	// all snapshot times are integrated through it, so multi-tempo
+	// songs keep correct absolute placement.
+	const TempoMap tempoMap = tempoMapForSnapshot(ticksPerQuarter);
+
+	struct FlatNote
+	{
+		const Note* note = nullptr;
+		int posTick = 0;
+		int endTick = 0;
+	};
+	QVector<FlatNote> flat;
+	// Incremental 64-bit hash over every snapshot-relevant field
+	// (no QString building: this runs every 150 ms per track).
+	uint64_t hashValue = 1469598103934665603ULL;
+	auto mixU = [&hashValue](uint64_t v) { hashValue ^= v; hashValue *= 1099511628211ULL; };
+	auto mixS = [&mixU](const QString& s) { mixU((uint64_t)qHash(s)); };
+	auto mixD = [&mixU](double d) { uint64_t u = 0; std::memcpy(&u, &d, sizeof(u)); mixU(u); };
+	auto mixI = [&mixU](long long v) { mixU((uint64_t)v); };
+	mixS(m_bankFolder);
+	mixS(m_defaultLyric);
+	mixU((uint64_t)(uint32_t)m_engineMode);
+	mixS(m_externalResampler);
+	mixS(m_engineMode == 2 ? m_resamplerFlags : QString());
+	mixU((uint64_t)(uint32_t)m_phonemizer);
+	mixS(m_defaultColor);
+	mixU((uint64_t)tempoMap.segTicks.size());
+	for (int i = 0; i < tempoMap.segTicks.size(); ++i)
+	{
+		mixD(tempoMap.segTicks[i]);
+		mixD(tempoMap.segBpms[i]);
+	}
+	mixD((double)ticksPerQuarter);
+	// Muted clips are skipped (like core playback), except in piano-roll
+	// preview mode where LMMS always plays the clip being edited.
+	const bool clipPreview = Engine::getSong() &&
+			Engine::getSong()->playMode() == Song::PlayMode::MidiClip;
+	for (Clip* c : track->getClips())
+	{
+		auto* clip = dynamic_cast<MidiClip*>(c);
+		if (!clip)
+			continue;
+		if (clip->isMuted() && !clipPreview)
+			continue;
+		const int base = clip->startPosition().getTicks();
+		for (Note* n : clip->notes())
+		{
+			flat.push_back({n, base + n->pos().getTicks(), base + n->endPos().getTicks()});
+			mixS(n->lyric());
+			mixI(n->key());
+			mixI(base + n->pos().getTicks());
+			mixI(n->length().getTicks());
+			mixI(n->getVolume());
+			mixU(n->hasVoiceColor() ? 1 : 0);
+			mixS(n->voiceColor());
+			mixD(n->exprVel());
+			mixD(n->exprVol());
+			mixD(n->exprAtk());
+			mixD(n->exprDec());
+			mixD(n->exprNorm());
+			mixD(n->exprMod());
+			mixD(n->exprModp());
+			mixI(n->exprGen());
+			mixI(n->exprBre());
+			mixI(n->exprLpf());
+			mixI(n->toneShift());
+			mixI(n->alternate());
+			mixU(n->direct() ? 1 : 0);
+			mixS(n->phonemeOverrideAlias());
+			mixD(n->overrideOffsetTicks());
+			mixD(n->overridePreutterDelta());
+			mixD(n->overrideOverlapDelta());
+			mixD(n->overrideAttackDelta());
+			mixD(n->overrideReleaseDelta());
+			for (int oi = 1; oi < 3; ++oi)
+			{
+				const auto& ovr = n->phonemeOverride(oi);
+				mixS(ovr.alias);
+				mixD(ovr.offsetTicks);
+				mixD(ovr.preutterDelta);
+				mixD(ovr.overlapDelta);
+				mixD(ovr.attackDelta);
+				mixD(ovr.releaseDelta);
+			}
+			mixD(n->vibLength());
+			mixD(n->vibPeriod());
+			mixD(n->vibDepth());
+			mixD(n->vibIn());
+			mixD(n->vibOut());
+			mixD(n->vibShift());
+			mixD(n->vibDrift());
+			mixD(n->vibVolLink());
+			mixD(n->tuningCents());
+			mixU(n->pitchSnapFirst() ? 1 : 0);
+			for (const auto& pp : n->pitchPoints())
+			{
+				mixD(pp.xMs);
+				mixD(pp.y);
+				mixU((uint64_t)(uint8_t)pp.shape);
+			}
+			if (n->detuning() && n->detuning()->automationClip())
+			{
+				const auto& tm = n->detuning()->automationClip()->getTimeMap();
+				mixU((uint64_t)tm.size());
+				for (auto it = tm.constBegin(); it != tm.constEnd(); ++it)
+				{
+					mixI(it.key());
+					mixD(it.value().getInValue());
+				}
+			}
+		}
+	}
+	{
+		std::lock_guard<std::mutex> lock(m_cacheMutex);
+		for (auto cit = m_partCurves.constBegin(); cit != m_partCurves.constEnd(); ++cit)
+		{
+			mixS(cit.key());
+			mixU((uint64_t)cit.value().size());
+			for (auto it = cit.value().constBegin(); it != cit.value().constEnd(); ++it)
+			{
+				mixD(it.key());
+				mixD(it.value());
+			}
+		}
+	}
+	const QString cheapHash = QString::number(hashValue, 16);
+	{
+		std::lock_guard<std::mutex> lock(m_snapshotMutex);
+		if (m_snapshot && m_snapshot->hash == cheapHash)
+			return;
+	}
+	// Debounce rapid hash churn (note/clip drags rebuild snapshots
+	// on the GUI thread): wait until the hash is stable for 150 ms
+	// before rebuilding, unless no rebuild happened for 2 s.
+	{
+		const auto now = std::chrono::steady_clock::now();
+		if (!m_pendingHashValid || hashValue != m_pendingHash)
+		{
+			m_pendingHash = hashValue;
+			m_pendingHashValid = true;
+			m_pendingHashSince = now;
+		}
+		const auto stableMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+				now - m_pendingHashSince).count();
+		const auto sinceBuildMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+				now - m_lastSnapshotBuildTime).count();
+		const bool exporting = Engine::getSong() && Engine::getSong()->isExporting();
+		const bool forceRebuild = m_forceSnapshotRebuild.exchange(false);
+		if (!exporting && !forceRebuild && stableMs < 150 && sinceBuildMs < 2000)
+			return; // snapshot timer retries; settles after the drag
+		m_pendingHashValid = false;
+		m_lastSnapshotBuildTime = now;
+	}
+	QElapsedTimer rebuildTimer;
+	rebuildTimer.start();
+	std::sort(flat.begin(), flat.end(),
+			[](const FlatNote& a, const FlatNote& b) { return a.posTick < b.posTick; });
+
+	// Build snapshot notes (with sampled detuning).
+	QVector<SnapNote> notes;
+	notes.reserve(flat.size());
+	double prevAdjToneSnap = 0;
+	int prevEndTickSnap = -1;
+	for (const auto& fn : flat)
+	{
+		SnapNote sn;
+		sn.lyric = fn.note->lyric().trimmed().isEmpty() ? m_defaultLyric : fn.note->lyric().trimmed();
+		sn.color = fn.note->voiceColor();
+		sn.hasColor = fn.note->hasVoiceColor();
+		sn.pitch = fn.note->key();
+		sn.velocity = std::clamp((int)std::lround((double)fn.note->getVolume()), 0, 200);
+		sn.exprVel = fn.note->exprVel();
+		sn.exprVol = fn.note->exprVol();
+		sn.exprAtk = fn.note->exprAtk();
+		sn.exprDec = fn.note->exprDec();
+		sn.exprNorm = fn.note->exprNorm();
+		sn.exprMod = fn.note->exprMod();
+		sn.exprModp = fn.note->exprModp();
+		sn.exprGen = fn.note->exprGen();
+		sn.exprBre = fn.note->exprBre();
+		sn.exprLpf = fn.note->exprLpf();
+		sn.toneShift = fn.note->toneShift();
+		sn.alternate = fn.note->alternate();
+		sn.direct = fn.note->direct();
+		for (int oi = 0; oi < 3; ++oi)
+		{
+			const auto& ovr = fn.note->phonemeOverride(oi);
+			sn.ovrAlias[oi] = ovr.alias;
+			sn.ovrOffsetTicks[oi] = ovr.offsetTicks;
+			sn.ovrPreutterDelta[oi] = ovr.preutterDelta;
+			sn.ovrOverlapDelta[oi] = ovr.overlapDelta;
+			sn.ovrAttackDelta[oi] = ovr.attackDelta;
+			sn.ovrReleaseDelta[oi] = ovr.releaseDelta;
+		}
+		sn.vibLength = fn.note->vibLength();
+		sn.vibPeriod = fn.note->vibPeriod();
+		sn.vibDepth = fn.note->vibDepth();
+		sn.vibIn = fn.note->vibIn();
+		sn.vibOut = fn.note->vibOut();
+		sn.vibShift = fn.note->vibShift();
+		sn.vibDrift = fn.note->vibDrift();
+		sn.vibVolLink = fn.note->vibVolLink();
+		sn.startMs = tempoMap.tickToMs(fn.posTick);
+		sn.endMs = tempoMap.tickToMs(fn.endTick);
+		const double durMs = std::max(0.0, sn.endMs - sn.startMs);
+		const bool prevContiguousSnap = prevEndTickSnap >= 0 && prevEndTickSnap == fn.posTick;
+		sn.detuneCents = buildPitchBend(fn.note, durMs, fn.posTick, tempoMap,
+				prevAdjToneSnap, prevContiguousSnap, &sn.bendStartMs);
+		prevAdjToneSnap = fn.note->key() + fn.note->tuningCents() / 100.0;
+		prevEndTickSnap = fn.endTick;
+		if (sn.detuneCents.empty())
+			sn.detuneCents.assign(std::max(1, (int)std::ceil(durMs / 5.0)), 0);
+		notes.push_back(std::move(sn));
+	}
+
+	// Pass 1: phonemes with ValidateOverlap timing (per note group,
+	// global sequence). Extender notes (lyric "+") extend the previous
+	// phoneme across their pitches, like OpenUtau extenders: one
+	// phoneme spans the main note plus its contiguous "+" notes.
+	struct PhoneTmp
+	{
+		int noteIndex = -1; // main note
+		int lastIndex = -1; // last extender note of the group
+		UtauOtoEntry entry;
+		bool transition = false;
+		double preutterMs = 0;
+		double overlapMs = 0;
+		double tailIntrudeMs = 0;
+		double tailOverlapMs = 0;
+		bool adjacentPrev = false;
+		bool overlapped = false;
+		bool valid = false;
+		// Effective expressions/envelope for this phone
+		float vol = 100, atk = 100, dec = 0;
+		float atkDelta = 0, relDelta = 0;
+		bool crossfade = true;
+		// Inserted phones (Presamp preC / trailing VC): positioned
+		// independently of the main note start, and must not re-add
+		// the group's notes in Pass 2.
+		bool isPreC = false;
+		bool isTrailingVc = false;
+		int effPhon = 0;
+		double vcConsPortionMs = 0;
+		bool hasCustomPos = false;
+		double customPosMs = 0;
+	};
+	QVector<PhoneTmp> tmpPhones;
+	QString prevLyric;
+	int prevEndTick = -1;
+	double prevNoteEndMs = 0;
+	double prevPreutterMs = 0;
+	double prevGroupDurMs = 0;
+
+	auto stripHintLocal = [](const QString& in, QString* hintOut) {
+		QString out = in;
+		const int open = out.indexOf(QLatin1Char('['));
+		if (open >= 0)
+		{
+			const int close = out.indexOf(QLatin1Char(']'), open);
+			if (close > open)
+			{
+				if (hintOut)
+					*hintOut = out.mid(open + 1, close - open - 1).trimmed();
+				out.remove(open, close - open + 1);
+			}
+		}
+		return out.trimmed();
+	};
+	auto effVelOf = [](const SnapNote& s) {
+		return s.exprVel >= 0
+				? std::clamp((int)std::lround(s.exprVel), 0, 200) : s.velocity;
+	};
+	// OU UPhoneme.ValidateOverlap core (clamp chain), deltas applied last.
+	auto validateOverlap = [](PhoneTmp& phone, const UtauOtoEntry& entry, double stretch,
+			double gapMs, double prevDurMs, double prevPreutterMs, bool hasPrev,
+			double preutterDelta, double overlapDelta) {
+		double autoPreutter = entry.preutteranceMs * stretch;
+		double autoOverlap = entry.overlapMs * stretch;
+		bool adjacent = false;
+		if (hasPrev)
+		{
+			double maxPreutter = autoPreutter;
+			if (gapMs <= 0)
+			{
+				adjacent = true;
+				if (autoOverlap > 0)
+				{
+					if (autoPreutter - autoOverlap > prevDurMs * 0.5f)
+						maxPreutter = prevDurMs * 0.5f / (autoPreutter - autoOverlap) * autoPreutter;
+				}
+				else
+				{
+					maxPreutter = std::min(maxPreutter, prevDurMs * 0.9);
+				}
+				maxPreutter = std::min(maxPreutter, prevDurMs);
+				if (prevPreutterMs < 5)
+					maxPreutter = std::min(maxPreutter, prevDurMs + prevPreutterMs - 5);
+			}
+			else if (gapMs < autoPreutter)
+			{
+				maxPreutter = gapMs;
+			}
+			if (autoPreutter > maxPreutter && autoPreutter > 0)
+			{
+				const double ratio = maxPreutter / autoPreutter;
+				autoPreutter = maxPreutter;
+				autoOverlap *= ratio;
+			}
+			if (autoOverlap < 0)
+				autoOverlap = std::max(autoOverlap, std::min(0.0, 35 - prevDurMs + autoPreutter));
+		}
+		phone.preutterMs = std::max(0.0, autoPreutter + preutterDelta);
+		phone.overlapMs = autoOverlap + overlapDelta;
+		phone.adjacentPrev = adjacent;
+		phone.overlapped = adjacent && phone.overlapMs > 0;
+	};
+
+	for (int i = 0; i < notes.size(); )
+	{
+		int groupEnd = i;
+		while (groupEnd + 1 < notes.size() &&
+				notes[groupEnd + 1].lyric.startsWith(QLatin1Char('+')) &&
+				notes[groupEnd + 1].startMs <= notes[groupEnd].endMs + 0.5)
+			++groupEnd;
+		const auto& sn = notes[i];
+		const auto& groupLast = notes[groupEnd];
+		// Overlapping notes are errors in OU and excluded from
+		// phonemization; skip the whole group (extenders included).
+		if (prevEndTick >= 0 && flat[i].posTick < prevEndTick)
+		{
+			static std::atomic<int> overlapLog{0};
+			if (overlapLog.fetch_add(1) < 5)
+				qWarning("[UTAU] skipping overlapping note at tick %d (OU overlap error)", flat[i].posTick);
+			i = groupEnd + 1;
+			continue;
+		}
+		PhoneTmp phone;
+		phone.noteIndex = i;
+		phone.lastIndex = groupEnd;
+		UtauOtoEntry entry;
+		QString matchedTest;
+		const int posTick = flat[i].posTick;
+		const QString nextLyric = (groupEnd + 1 < notes.size()) ? notes[groupEnd + 1].lyric : QString();
+		const QString wantedColor = sn.hasColor ? sn.color : m_defaultColor;
+		const int lookupPitch = sn.pitch + sn.toneShift;
+		// Effective strategy for this lyric (EN-JA hybrid resolves
+		// per lyric); hybrid also proxies cross-language neighbours
+		// to a same-language vowel so transitions build correctly.
+		const int effPhon = effectivePhonemizerFor(sn.lyric);
+		QString adjPrevLyric = prevLyric;
+		QString adjNextLyric = nextLyric;
+		if (phonemizerStrategyForCode(m_phonemizer) == 4)
+		{
+			const bool curJa = isJapaneseLyricHybrid(sn.lyric);
+			auto adjustNeighbour = [&curJa](const QString& nb, bool isPrev) {
+				if (nb.isEmpty() || isJapaneseLyricHybrid(nb) == curJa)
+					return nb;
+				if (curJa)
+					return isPrev ? mapEnToJaVowel(nb, true) : mapEnToJaVowel(nb, false);
+				return isPrev ? mapJaToEnVowel(nb, true) : mapJaToEnVowel(nb, false);
+			};
+			adjPrevLyric = adjustNeighbour(prevLyric, true);
+			adjNextLyric = adjustNeighbour(nextLyric, false);
+		}
+		const bool found = selectEntryFor(m_bank, sn.lyric, lookupPitch, adjPrevLyric,
+				adjNextLyric, posTick, prevEndTick, effPhon, wantedColor,
+				sn.alternate, sn.ovrAlias[0], entry, matchedTest);
+		phone.transition = found && (matchedTest != sn.lyric);
+		phone.effPhon = effPhon;
+		phone.valid = found;
+		phone.vol = sn.exprVol >= 0 ? sn.exprVol : 100.0f;
+		phone.atk = sn.exprAtk >= 0 ? sn.exprAtk : 100.0f;
+		phone.dec = sn.exprDec >= 0 ? sn.exprDec : 0.0f;
+		phone.atkDelta = sn.ovrAttackDelta[0];
+		phone.relDelta = sn.ovrReleaseDelta[0];
+		phone.crossfade = !m_bank.presampNotCrossfade(
+				decomposeLyric(m_bank, stripHintLocal(sn.lyric, nullptr)).consonant);
+		if (found)
+		{
+			phone.entry = entry;
+			const int effVel = effVelOf(sn);
+			// VOCALOID4 timing matches UTAU VCV: loader preutterance
+			// (measured vowel boundary) drives placement via the
+			// generic ValidateOverlap/envelope machinery.
+			const double stretch = phoneStretch(effVel);
+			const double effPosMs = sn.startMs + sn.ovrOffsetTicks[0] * tempoMap.msPerUstTickAt(posTick);
+			double gapMs = effPosMs - prevNoteEndMs;
+			double prevDurMs = prevGroupDurMs;
+			double prevPreutterForClamp = prevPreutterMs;
+			bool hasPrev = !tmpPhones.isEmpty();
+
+			// Presamp preC: insert "-{vcvpad}{consonant}" before the main
+			// phoneme at phrase start / after a non-decomposing prev.
+			if (effPhon == 1)
+			{
+				QString curHint;
+				const QString curWorkP = stripHintLocal(sn.lyric, &curHint);
+				const bool hasPrevNeighbour = (prevEndTick >= posTick);
+				const auto prevDecompP = decomposeLyric(m_bank, stripHintLocal(prevLyric, nullptr));
+				const bool prevDecompFailed = hasPrevNeighbour && !prevDecompP.hasVowel && !prevDecompP.hasConsonant;
+				const bool preCFlag = !hasPrevNeighbour || prevDecompFailed;
+				const auto curDecompP = decomposeLyric(m_bank, curWorkP);
+				const QString& vcvpadP = m_bank.presampVcvPad();
+				if (curHint.isEmpty() && preCFlag && curDecompP.hasConsonant &&
+						!m_bank.presampPriorities().contains(curDecompP.consonant) &&
+						!entry.alias.contains(vcvpadP))
+				{
+					UtauOtoEntry preEntry;
+					QString preMatched;
+					const QString preTest = !sn.ovrAlias[2].isEmpty() ? sn.ovrAlias[2]
+							: QStringLiteral("-") + vcvpadP + curDecompP.consonant;
+					if (m_bank.findAliasForTests({preTest}, lookupPitch, wantedColor, preEntry, preMatched) &&
+							m_bank.colorOfEntry(preEntry) == wantedColor)
+					{
+						double preLenMs = std::max(30.0 * tempoMap.msPerUstTickAt(posTick),
+								entry.preutteranceMs * stretch);
+						if (hasPrevNeighbour)
+							preLenMs = std::min(preLenMs, prevGroupDurMs / 2);
+						else if (prevEndTick >= 0)
+							preLenMs = std::min(preLenMs, std::max(0.0, sn.startMs - prevNoteEndMs));
+						if (preLenMs > 0)
+						{
+							PhoneTmp prePhone;
+							prePhone.noteIndex = i;
+							prePhone.lastIndex = groupEnd;
+							prePhone.entry = preEntry;
+							prePhone.valid = true;
+							prePhone.isPreC = true;
+							prePhone.hasCustomPos = true;
+							prePhone.customPosMs = sn.startMs - preLenMs +
+									sn.ovrOffsetTicks[2] * tempoMap.msPerUstTickAt(posTick);
+							validateOverlap(prePhone, preEntry, stretch,
+									prePhone.customPosMs - prevNoteEndMs,
+									prevGroupDurMs, prevPreutterMs, hasPrev,
+									sn.ovrPreutterDelta[2], sn.ovrOverlapDelta[2]);
+							prePhone.atkDelta = sn.ovrAttackDelta[2];
+							prePhone.relDelta = sn.ovrReleaseDelta[2];
+							if (hasPrev && !tmpPhones.isEmpty())
+							{
+								auto& prevPhone = tmpPhones.last();
+								prevPhone.tailIntrudeMs = prePhone.adjacentPrev
+										? std::max(prePhone.preutterMs, prePhone.preutterMs - prePhone.overlapMs) : 0;
+								prevPhone.tailOverlapMs = prePhone.adjacentPrev
+										? std::max(prePhone.overlapMs, 0.0) : 0;
+							}
+							tmpPhones.push_back(prePhone);
+							gapMs = 0;
+							prevDurMs = preLenMs;
+							prevPreutterForClamp = prePhone.preutterMs;
+							hasPrev = true;
+						}
+					}
+				}
+			}
+
+			validateOverlap(phone, entry, stretch, gapMs, prevDurMs,
+					prevPreutterForClamp, hasPrev, sn.ovrPreutterDelta[0], sn.ovrOverlapDelta[0]);
+			if (hasPrev && !tmpPhones.isEmpty())
+			{
+				auto& prevPhone = tmpPhones.last();
+				prevPhone.tailIntrudeMs = phone.adjacentPrev
+						? std::max(phone.preutterMs, phone.preutterMs - phone.overlapMs) : 0;
+				prevPhone.tailOverlapMs = phone.adjacentPrev ? std::max(phone.overlapMs, 0.0) : 0;
+			}
+			prevPreutterMs = phone.preutterMs;
+		}
+		else
+		{
+			prevPreutterMs = 0;
+		}
+		tmpPhones.push_back(phone);
+
+		// Trailing VC phoneme (Presamp/CVVC): a short vowel->consonant
+		// closure slice at the tail of this note, so the next consonant
+		// crossfades from it instead of cold-attacking over the vowel.
+		bool vcInserted = false;
+		double vcPreutterMs = 0, vcLenMs = 0;
+		if (found && (effPhon == 1 || effPhon == 2 || effPhon == 5) &&
+				groupEnd + 1 < notes.size() &&
+				flat[groupEnd + 1].posTick == flat[groupEnd].endTick)
+		{
+			const SnapNote& nextSn = notes[groupEnd + 1];
+			QString nextHint;
+			const QString nextWork = stripHintLocal(nextSn.lyric, &nextHint);
+			QString curHintV;
+			const QString curWork = stripHintLocal(sn.lyric, &curHintV);
+			const auto curDecompV = decomposeLyric(m_bank, curWork);
+			const auto nextDecompV = decomposeLyric(m_bank, nextWork);
+			const QString nextColor = nextSn.hasColor ? nextSn.color : m_defaultColor;
+			const int nextLookupPitch = nextSn.pitch + nextSn.toneShift;
+			auto substituteConsonant = [](const QString& c) -> QString {
+				static const QMap<QString, QString> subs = {
+						{"ty", "t"}, {"ch", "t"}, {"ts", "t"}, {"j", "d"}, {"dy", "d"},
+						{"gy", "g"}, {"ky", "k"}, {"py", "p"}, {"ny", "n"}, {"ry", "r"},
+						{"my", "m"}, {"hy", "h"}, {"f", "h"}, {"by", "b"}, {"v", "b"},
+						{"dz", "z"}, {"l", "r"}, {"ly", "l"}};
+				const auto it = subs.constFind(c);
+				return it != subs.constEnd() ? it.value() : QString();
+			};
+
+			QStringList vcCandidates;
+			bool vcOk = nextHint.isEmpty();
+			if (effPhon == 1)
+			{
+				const QString& vcvpad = m_bank.presampVcvPad();
+				const QString& vcpad = m_bank.presampVcpad();
+				const double totalMs = groupLast.endMs - sn.startMs;
+				if (totalMs < 100.0 && !m_bank.presampMustVc())
+					vcOk = false;
+				if (!curDecompV.hasVowel)
+					vcOk = false;
+				const QString vowel = curDecompV.vowel;
+				if (vcOk)
+				{
+					const QRegularExpression vcvRe(QStringLiteral("[aiueonN]") +
+							QRegularExpression::escape(vcvpad));
+					const QRegularExpression vcRe(QStringLiteral("[aiueonN]") +
+							QRegularExpression::escape(vcpad));
+					if (vcvRe.match(nextWork).hasMatch() || vcRe.match(nextWork).hasMatch())
+						vcOk = false;
+				}
+				if (vcOk && nextWork.contains(QChar(0x30FB)))
+				{
+					if (nextWork == QStringLiteral("・"))
+					{
+						vcOk = false;
+					}
+					else
+					{
+						QString vowelUpperNext;
+						for (const QChar c : nextWork)
+						{
+							if (QStringLiteral("あいうえおんン").contains(c))
+							{
+								vowelUpperNext = QString(c);
+								break;
+							}
+						}
+						if (vowelUpperNext.isEmpty())
+						{
+							vcOk = false;
+						}
+						else
+						{
+							QStringList probe = {vowel + vcvpad + nextWork,
+									vowel + vcvpad + vowelUpperNext + QStringLiteral("・"),
+									vowel + vcvpad + QStringLiteral("・") + vowelUpperNext,
+									QStringLiteral("・") + vcpad + vowelUpperNext,
+									QStringLiteral("・") + vowelUpperNext,
+									vowelUpperNext + QStringLiteral("・"),
+									QStringLiteral("-") + vcvpad + vowelUpperNext + QStringLiteral("・"),
+									QStringLiteral("-") + vcvpad + vowelUpperNext,
+									QStringLiteral("-") + vcvpad + nextWork,
+									nextWork, vowelUpperNext};
+							UtauOtoEntry probeEntry;
+							QString probeTest;
+							if (m_bank.findAliasForTests(probe, nextLookupPitch, nextColor, probeEntry, probeTest) &&
+									probeEntry.alias.contains(vowel + vcvpad))
+								vcOk = false;
+							if (vcOk)
+								vcCandidates = {vowel + vcpad + QStringLiteral("・")};
+						}
+					}
+				}
+				else if (vcOk)
+				{
+					if (!nextDecompV.hasConsonant)
+					{
+						vcOk = false;
+					}
+					else
+					{
+						if (!nextDecompV.isPriority)
+						{
+							QStringList probe = {vowel + vcvpad + nextWork,
+									vowel + vcpad + nextWork, nextWork};
+							UtauOtoEntry probeEntry;
+							QString probeTest;
+							if (m_bank.findAliasForTests(probe, nextLookupPitch, nextColor, probeEntry, probeTest))
+							{
+								const QRegularExpression vcvRe(QStringLiteral("[aiueonN]") +
+										QRegularExpression::escape(vcvpad));
+								const QRegularExpression vcRe(QStringLiteral("[aiueonN]") +
+										QRegularExpression::escape(vcpad));
+								if (vcvRe.match(probeEntry.alias).hasMatch() ||
+										vcRe.match(probeEntry.alias).hasMatch())
+									vcOk = false;
+							}
+						}
+						if (vcOk)
+						{
+							vcCandidates = {vowel + vcpad + nextDecompV.consonant};
+							const QString sub = substituteConsonant(nextDecompV.consonant);
+							if (!sub.isEmpty())
+								vcCandidates.append(vowel + vcpad + sub);
+						}
+					}
+				}
+			}
+			else if (effPhon == 5)
+			{
+				// VOCALOID4 trailing VC: recorded vowel->consonant
+				// transition at this note's tail (flow into next).
+				const QString vPhon = curDecompV.hasVowel
+						? vocaloidVowelPhoneme(curDecompV.vowel) : QString();
+				const QString nextCPhon = vocaloidConsonantPhoneme(nextDecompV.consonant, nextDecompV.vowel);
+				if (vPhon.isEmpty() || nextCPhon.isEmpty() || !nextDecompV.hasConsonant)
+					vcOk = false;
+				else
+					vcCandidates = {vPhon + QLatin1Char(' ') + nextCPhon,
+							vPhon + QStringLiteral("#2 ") + nextCPhon,
+							vPhon + QLatin1Char(' ') + nextCPhon + QStringLiteral("#2")};
+			}
+			else // CVVC
+			{
+				if (nextWork.size() == 1 && utauPlainVowels().contains(nextWork))
+					vcOk = false;
+				// OU CVVC: the trailing-VC vowel comes from the hint-replaced lyric.
+				const QString vowel = vowelFromLyric(curHintV.isEmpty() ? curWork : curHintV);
+				if (vowel.isEmpty() || !nextDecompV.hasConsonant)
+					vcOk = false;
+				if (vcOk)
+				{
+					vcCandidates = {vowel + QLatin1Char(' ') + nextDecompV.consonant};
+					const QString sub = substituteConsonant(nextDecompV.consonant);
+					if (!sub.isEmpty())
+						vcCandidates.append(vowel + QLatin1Char(' ') + sub);
+				}
+			}
+
+			if (!sn.ovrAlias[1].isEmpty())
+				vcCandidates = {sn.ovrAlias[1]};
+			if (vcOk && !vcCandidates.isEmpty())
+			{
+				UtauOtoEntry vcEntry;
+				QString vcMatched;
+				if (m_bank.findAliasForTests(vcCandidates, lookupPitch, wantedColor, vcEntry, vcMatched) &&
+						m_bank.colorOfEntry(vcEntry) == wantedColor)
+				{
+					double baseMs = 120.0 * tempoMap.msPerUstTickAt(flat[groupEnd].endTick);
+					UtauOtoEntry nextEntry;
+					QString nextMatched;
+					if (m_bank.findAliasForTests({nextWork}, nextLookupPitch, nextColor, nextEntry, nextMatched))
+					{
+						baseMs = nextEntry.overlapMs < 0
+								? (nextEntry.preutteranceMs - nextEntry.overlapMs)
+								: nextEntry.preutteranceMs;
+					}
+					double vcLen = baseMs * phoneStretch(effVelOf(nextSn));
+					double vcConsPortionMs = 0;
+					double vcDecayLeadMs = 0;
+					const double totalMs = groupLast.endMs - sn.startMs;
+					if (effPhon == 1)
+						vcLen = std::min(totalMs / 2, std::max(30.0 * tempoMap.msPerUstTickAt(flat[groupEnd].endTick), vcLen));
+					else if (effPhon == 5)
+					{
+						// Measured geometry: keep the vowel decay tail
+						// (the flow bridge into closure, ~last third of
+						// the vowel chunk) plus the consonant portion at
+						// natural speed, window ending on the boundary.
+						vcConsPortionMs = std::max(0.0, -vcEntry.cutoffMs - vcEntry.consonantMs);
+						vcDecayLeadMs = std::clamp(
+								(vcEntry.consonantMs - vcEntry.preutteranceMs) * 0.35, 30.0, 80.0);
+						// Window length only (chain clamp): the VC phone
+						// is positioned by the boundary (extra V ends
+						// there); its duration comes from the moved
+						// main-phone position in Pass 2.
+						vcLen = std::min(totalMs * 0.5, vcConsPortionMs);
+					}
+					else
+						vcLen = std::min(totalMs / 2, vcLen);
+					if (vcLen > 0)
+					{
+						if (effPhon == 5)
+							vcEntry.preutteranceMs = vcEntry.consonantMs;
+						PhoneTmp vcPhone;
+						vcPhone.noteIndex = i;
+						vcPhone.lastIndex = groupEnd;
+						vcPhone.entry = vcEntry;
+						vcPhone.valid = true;
+						vcPhone.isTrailingVc = true;
+						vcPhone.effPhon = effPhon;
+						vcPhone.vcConsPortionMs = vcConsPortionMs;
+						vcPhone.hasCustomPos = true;
+						vcPhone.customPosMs = groupLast.endMs - vcLen +
+								sn.ovrOffsetTicks[1] * tempoMap.msPerUstTickAt(flat[groupEnd].endTick);
+						const double mainPosMs = sn.startMs +
+								sn.ovrOffsetTicks[0] * tempoMap.msPerUstTickAt(posTick);
+						validateOverlap(vcPhone, vcEntry, 1.0, 0.0,
+								vcPhone.customPosMs - mainPosMs, phone.preutterMs, true,
+								sn.ovrPreutterDelta[1], sn.ovrOverlapDelta[1]);
+						if (effPhon == 5)
+						{
+							// Placement lead = decay portion kept: skipOver
+							// trims the vowel head before the decay, the
+							// decay + consonant play at natural speed.
+							vcPhone.preutterMs = vcDecayLeadMs;
+						}
+						vcPhone.atkDelta = sn.ovrAttackDelta[1];
+						vcPhone.relDelta = sn.ovrReleaseDelta[1];
+						auto& mainTmp = tmpPhones.last();
+						mainTmp.tailIntrudeMs = vcPhone.adjacentPrev
+								? std::max(vcPhone.preutterMs, vcPhone.preutterMs - vcPhone.overlapMs) : 0;
+						mainTmp.tailOverlapMs = vcPhone.adjacentPrev
+								? std::max(vcPhone.overlapMs, 0.0) : 0;
+						tmpPhones.push_back(vcPhone);
+						vcInserted = true;
+						vcPreutterMs = vcPhone.preutterMs;
+						vcLenMs = vcLen;
+					}
+				}
+			}
+		}
+
+		prevLyric = sn.lyric;
+		prevEndTick = flat[groupEnd].endTick;
+		prevNoteEndMs = groupLast.endMs;
+		prevGroupDurMs = groupLast.endMs - sn.startMs;
+		if (vcInserted)
+		{
+			// The next main phoneme's Prev is the VC phone (OU chain).
+			prevPreutterMs = vcPreutterMs;
+			prevGroupDurMs = vcLenMs;
+		}
+		i = groupEnd + 1;
+	}
+
+	// Pass 2: group into phrases (split on gaps), durations + envelopes.
+	auto snapshot = std::make_shared<Snapshot>();
+	snapshot->hash = cheapHash;
+	QVector<PhonemeInfo> errorPhonemes;
+	QVector<PhrasePhone> curPhones;
+	QVector<SnapNote> curNotes;
+	double curPhraseTempo = tempoMap.bpmAt(0);
+	auto flushPhrase = [&]() {
+		if (curPhones.isEmpty())
+		{
+			curNotes.clear();
+			return;
+		}
+		// OU safety clamp: phoneme positions never cross (min 10 UST
+		// ticks before the next phoneme).
+		for (int ci = (int)curPhones.size() - 2; ci >= 0; --ci)
+		{
+			const double nextTick = tempoMap.msToTick(curPhones[ci + 1].positionMs);
+			const double maxPos = curPhones[ci + 1].positionMs -
+					10.0 * tempoMap.msPerUstTickAt(nextTick);
+			if (curPhones[ci].positionMs > maxPos)
+				curPhones[ci].positionMs = maxPos;
+		}
+		Phrase phrase;
+		phrase.notes = curNotes;
+		phrase.tempo = curPhraseTempo;
+		phrase.leadingMs = curPhones.first().preutterMs;
+		phrase.startMs = curPhones.first().positionMs - phrase.leadingMs;
+		phrase.startTick = tempoMap.msToTick(phrase.startMs);
+		phrase.msPerTick = ticksPerQuarter > 0
+				? 60000.0 / curPhraseTempo / ticksPerQuarter : 10.0;
+		for (size_t i = 0; i < curPhones.size(); ++i)
+		{
+			auto& phone = curPhones[i];
+			const double nextPos = (i + 1 < curPhones.size())
+					? curPhones[i + 1].positionMs : phone.endMs;
+			phone.durationMs = nextPos - phone.positionMs;
+			const bool nextOverlapped = (i + 1 < curPhones.size()) &&
+					curPhones[i + 1].overlapped && curPhones[i + 1].crossfade;
+			const double fadeIn = (phone.crossfade && phone.overlapped) ? phone.overlapMs : 5.0;
+			const double fadeOut = nextOverlapped ? phone.tailOverlapMs : 35.0;
+			const double p0x = -phone.preutterMs;
+			// OU: p1.X = max(p0+5, p0+fadeIn+attackDelta) (5 ms attack floor)
+			const double p1x = std::max(p0x + 5.0, p0x + fadeIn + phone.atkDelta);
+			const double p2x = std::max(0.0, p1x);
+			const double p4x = phone.durationMs - phone.tailIntrudeMs + phone.tailOverlapMs;
+			const double p3x = std::max(p2x, p4x - fadeOut - phone.relDelta);
+			// OU envelope Y: p1 = atk*vol/100, p2 = vol, p3 = vol*(1-dec/100)
+			phone.envelope[0][0] = p0x; phone.envelope[0][1] = 0;
+			phone.envelope[1][0] = p1x; phone.envelope[1][1] = phone.atk * phone.volume / 100.0;
+			phone.envelope[2][0] = p2x; phone.envelope[2][1] = phone.volume;
+			phone.envelope[3][0] = p3x; phone.envelope[3][1] = phone.volume * (1.0 - phone.dec / 100.0);
+			phone.envelope[4][0] = p4x; phone.envelope[4][1] = 0;
+		}
+		phrase.endMs = curPhones.last().positionMs + curPhones.last().envelope[4][0];
+		for (size_t phi = 0; phi < curPhones.size(); ++phi)
+		{
+			const auto& ph = curPhones[phi];
+			PhonemeInfo info;
+			info.alias = ph.entry.alias;
+			info.note = ph.sourceNote;
+			info.overrideIndex = ph.isPreC ? 2 : ph.isTrailingVc ? 1 : 0;
+			const double stretchI = phoneStretch(ph.velocity);
+			info.autoPreutterMs = ph.entry.preutteranceMs * stretchI;
+			info.autoOverlapMs = ph.entry.overlapMs * stretchI;
+			info.preutterMs = ph.preutterMs;
+			info.fadeInMs = (ph.crossfade && ph.overlapped) ? ph.overlapMs : 5.0;
+			const bool nextOv = phi + 1 < curPhones.size() &&
+					curPhones[phi + 1].overlapped && curPhones[phi + 1].crossfade;
+			info.fadeOutMs = nextOv ? ph.tailOverlapMs : 35.0;
+			info.wavPath = ph.entry.wavPath;
+			info.startTick = tempoMap.msToTick(ph.positionMs);
+			for (int e = 0; e < 5; ++e)
+			{
+				info.envelopeTicks[e] = tempoMap.msToTick(ph.positionMs + ph.envelope[e][0]) - info.startTick;
+				info.envelopeY[e] = ph.envelope[e][1];
+			}
+			snapshot->phonemes.push_back(info);
+		}
+		phrase.phones = curPhones;
+		QString key = m_bankFolder + QLatin1Char('|') + QString::number(m_engineMode) +
+				QLatin1Char('|') + m_externalResampler + QLatin1Char('|') + m_resamplerFlags +
+				QLatin1Char('|') + QString::number(m_phonemizer);
+		for (const auto& ph : phrase.phones)
+		{
+			// Position relative to the phrase start: moving an intact
+			// passage must not invalidate its cached audio.
+			key += QLatin1Char('|') + ph.entry.wavPath + QLatin1Char(':') +
+					QString::number(ph.tone) + QLatin1Char(':') +
+					QString::number((int)std::lround(ph.positionMs - phrase.startMs)) + QLatin1Char(':') +
+					QString::number((int)std::lround(ph.durationMs)) + QLatin1Char(':') +
+					QString::number(ph.velocity) + QLatin1Char(':') +
+					QString::number((int)std::lround(ph.volume)) + QLatin1Char(':') +
+					QString::number((int)std::lround(ph.atk)) + QLatin1Char(':') +
+					QString::number((int)std::lround(ph.dec)) + QLatin1Char(':') +
+					QString::number((int)std::lround(ph.modulation)) + QLatin1Char(':') +
+					QString::number((int)std::lround(ph.modp)) + QLatin1Char(':') +
+					QString::number(ph.flagG) + QLatin1Char(',') +
+					QString::number(ph.flagP) + QLatin1Char(',') +
+					QString::number(ph.flagB) + QLatin1Char(',') +
+					QString::number(ph.flagH) + QLatin1Char(':') +
+					(ph.direct ? QStringLiteral("1") : QStringLiteral("0")) +
+					QLatin1Char(':') + QString::number((int)std::lround(ph.preutterMs)) +
+					QLatin1Char(':') + QString::number((int)std::lround(ph.overlapMs)) +
+					QLatin1Char(':') + QString::number((int)std::lround(ph.entry.offsetMs)) +
+					QLatin1Char(':') + QString::number((int)std::lround(ph.entry.consonantMs)) +
+					QLatin1Char(':') + QString::number((int)std::lround(ph.entry.cutoffMs)) +
+					QLatin1Char(':') + QString::number((int)std::lround(ph.entry.preutteranceMs)) +
+					QLatin1Char(':') + QString::number((int)std::lround(ph.entry.overlapMs)) +
+					QLatin1Char(':') + QString::number((int)std::lround(phrase.tempo)) +
+					QLatin1Char(':') + QString::number((int)std::lround(ph.tailIntrudeMs)) +
+					QLatin1Char(':') + QString::number((int)std::lround(ph.tailOverlapMs));
+			for (int e = 0; e < 5; ++e)
+				key += QLatin1Char(':') + QString::number((int)std::lround(ph.envelope[e][0])) +
+						QLatin1Char(',') + QString::number((int)std::lround(ph.envelope[e][1]));
+		}
+		for (const auto& n : phrase.notes)
+		{
+			quint64 h = 0;
+			for (int v : n.detuneCents)
+				h = h * 131 + static_cast<quint64>(v + 2048);
+			key += QLatin1Char('|') + n.lyric + QLatin1Char(':') +
+					(n.hasColor ? QStringLiteral("1") : QStringLiteral("0")) + n.color +
+					QLatin1Char(':') + QString::number(h) +
+					QLatin1Char(':') + QString::number((int)std::lround(n.vibLength)) +
+					QLatin1Char(',') + QString::number((int)std::lround(n.vibPeriod)) +
+					QLatin1Char(',') + QString::number((int)std::lround(n.vibDepth)) +
+					QLatin1Char(',') + QString::number((int)std::lround(n.vibIn)) +
+					QLatin1Char(',') + QString::number((int)std::lround(n.vibOut)) +
+					QLatin1Char(',') + QString::number((int)std::lround(n.vibShift)) +
+					QLatin1Char(',') + QString::number((int)std::lround(n.vibDrift)) +
+					QLatin1Char(',') + QString::number((int)std::lround(n.vibVolLink));
+		}
+		// Part curves affecting this phrase's tick range.
+		{
+			const double endTick = tempoMap.msToTick(phrase.endMs);
+			for (auto cit = m_partCurves.constBegin(); cit != m_partCurves.constEnd(); ++cit)
+			{
+				for (auto pit = cit.value().lowerBound(phrase.startTick);
+						pit != cit.value().constEnd() && pit.key() <= endTick; ++pit)
+				{
+					key += QLatin1Char('|') + cit.key() + QLatin1Char('@') +
+							QString::number(pit.key(), 'f', 0) + QLatin1Char(':') +
+							QString::number(pit.value(), 'g', 5);
+				}
+			}
+		}
+		phrase.hashKey = key;
+		snapshot->phrases.push_back(std::move(phrase));
+		curPhones.clear();
+		curNotes.clear();
+	};
+	for (int i = 0; i < tmpPhones.size(); ++i)
+	{
+		const auto& tp = tmpPhones[i];
+		const auto& sn = notes[tp.noteIndex];
+		if (!tp.valid)
+		{
+			// OU keeps error notes in the phrase note list for pitch
+			// purposes even though they emit no phoneme.
+			if (!tp.isPreC && !tp.isTrailingVc)
+			{
+				PhonemeInfo errInfo;
+				errInfo.alias = sn.lyric;
+				errInfo.startTick = tempoMap.msToTick(sn.startMs);
+				errInfo.note = flat[tp.noteIndex].note;
+				errInfo.error = true;
+				errInfo.errorText = tr("Oto not found for \"%1\".").arg(sn.lyric);
+				errorPhonemes.push_back(errInfo);
+				if (!curNotes.isEmpty() && sn.startMs > curNotes.last().endMs + 0.5)
+					flushPhrase();
+				for (int k = tp.noteIndex; k <= tp.lastIndex; ++k)
+					curNotes.push_back(notes[k]);
+			}
+			continue;
+		}
+		if (!tp.isPreC && !tp.isTrailingVc && !curNotes.isEmpty() &&
+				sn.startMs > curNotes.last().endMs + 0.5)
+			flushPhrase();
+		PhrasePhone phone;
+		phone.entry = tp.entry;
+		phone.transition = tp.transition;
+		phone.tone = sn.pitch;
+		phone.velocity = (tp.isPreC || tp.isTrailingVc) ? 100
+				: (sn.exprVel >= 0
+						? std::clamp((int)std::lround(sn.exprVel), 0, 200) : sn.velocity);
+		phone.volume = tp.vol;
+		phone.atk = tp.atk;
+		phone.dec = tp.dec;
+		phone.modulation = (tp.isPreC || tp.isTrailingVc) ? 0 : sn.exprMod;
+		phone.modp = (tp.isPreC || tp.isTrailingVc) ? 0 : sn.exprModp;
+		phone.flagG = (tp.isPreC || tp.isTrailingVc) ? 0 : sn.exprGen;
+		phone.flagB = (tp.isPreC || tp.isTrailingVc) ? 0 : sn.exprBre;
+		phone.flagH = (tp.isPreC || tp.isTrailingVc) ? 0 : sn.exprLpf;
+		phone.flagP = tp.isPreC && m_bank.presampCFlags() == QStringLiteral("p0") ? 0
+				: (tp.isTrailingVc ? 86
+						: (sn.exprNorm >= 0 ? (int)std::lround(sn.exprNorm) : 86));
+		// VOCALOID4 trailing VC: direct overlay of the recorded
+		// transition (WORLD smears the consonant transient away);
+		// other strategies keep the proven synth path.
+		phone.direct = tp.isTrailingVc ? (tp.effPhon == 5)
+				: (tp.isPreC ? false : sn.direct);
+		phone.crossfade = tp.crossfade;
+		phone.isPreC = tp.isPreC;
+		phone.isTrailingVc = tp.isTrailingVc;
+		phone.atkDelta = tp.atkDelta;
+		phone.relDelta = tp.relDelta;
+		phone.sourceNote = flat[tp.noteIndex].note;
+		phone.positionMs = tp.hasCustomPos ? tp.customPosMs
+				: sn.startMs + sn.ovrOffsetTicks[tp.isTrailingVc ? 1 : tp.isPreC ? 2 : 0] *
+						tempoMap.msPerUstTickAt(flat[tp.noteIndex].posTick);
+		phone.endMs = notes[tp.lastIndex].endMs;
+		phone.preutterMs = tp.preutterMs;
+		phone.overlapMs = tp.overlapMs;
+		phone.tailIntrudeMs = tp.tailIntrudeMs;
+		phone.tailOverlapMs = tp.tailOverlapMs;
+		phone.overlapped = tp.overlapped;
+		if (curPhones.isEmpty())
+			curPhraseTempo = tempoMap.bpmAt(flat[tp.noteIndex].posTick);
+		curPhones.push_back(phone);
+		if (!tp.isPreC && !tp.isTrailingVc)
+		{
+			for (int k = tp.noteIndex; k <= tp.lastIndex; ++k)
+				curNotes.push_back(notes[k]);
+		}
+	}
+	flushPhrase();
+	for (const auto& e : errorPhonemes)
+		snapshot->phonemes.push_back(e);
+	std::sort(snapshot->phonemes.begin(), snapshot->phonemes.end(),
+			[](const PhonemeInfo& a, const PhonemeInfo& b) { return a.startTick < b.startTick; });
+
+	if (!errorPhonemes.isEmpty())
+	{
+		QStringList distinctErrors;
+		for (const auto& e : errorPhonemes)
+			if (!distinctErrors.contains(e.alias))
+				distinctErrors.append(e.alias);
+		qWarning("[UTAU] snapshot: %d note(s) have no oto (lyrics: %s)",
+				(int)errorPhonemes.size(),
+				qPrintable(distinctErrors.mid(0, 12).join(QStringLiteral(", "))));
+	}
+	qWarning("[UTAU] snapshot rebuilt: %d phrase(s), first start %.1f ms (%lld ms, engine=%d ext='%s')",
+			(int)snapshot->phrases.size(),
+			snapshot->phrases.isEmpty() ? -1.0 : snapshot->phrases.first().startMs,
+			(long long)rebuildTimer.elapsed(), m_engineMode,
+			qPrintable(m_externalResampler));
+	{
+		std::lock_guard<std::mutex> lock(m_snapshotMutex);
+		m_snapshot = snapshot;
+		m_phonemeTimeline = snapshot->phonemes;
+	}
+	{
+		std::lock_guard<std::mutex> lock(m_workerMutex);
+		m_queuedVersion = ++m_snapshotVersion;
+	}
+	m_workerCv.notify_all();
+}
+
+// --- Rendering -------------------------------------------------------------
+std::shared_ptr<UtauInstrument::PhraseAudio> UtauInstrument::renderPhraseWorldline(const Phrase& phrase)
+{
+	auto audio = std::make_shared<PhraseAudio>();
+	audio->startMs = phrase.startMs;
+	int outFs = 0;
+
+	// Disk cache (OU caches wdl-v1-{phrase.hash}.wav): keyed by the
+	// phrase content hash, stores the pre-direct-overlay mono synth.
+	const QString diskCachePath = QDir(QStandardPaths::writableLocation(
+			QStandardPaths::CacheLocation) + QStringLiteral("/lmms-utau/phrases")).filePath(
+			QString::fromLatin1(QCryptographicHash::hash(phrase.hashKey.toUtf8(),
+					QCryptographicHash::Sha1).toHex()) + QStringLiteral(".bin"));
+	std::vector<double> renderedMono;
+	bool diskHit = false;
+	static std::mutex diskCacheMutex;
+	{
+		std::lock_guard<std::mutex> cacheLock(diskCacheMutex);
+		QFile cacheFile(diskCachePath);
+		if (cacheFile.open(QIODevice::ReadOnly))
+		{
+			QDataStream in(&cacheFile);
+			char magic[8] = {};
+			qint32 rate = 0, count = 0;
+			in.readRawData(magic, 8);
+			in >> rate >> count;
+			if (std::string(magic, 8) == "LMMSUTAU" && rate > 0 && count > 0 &&
+					count < 400000000)
+			{
+				std::vector<float> buf((size_t)count);
+				if (in.readRawData(reinterpret_cast<char*>(buf.data()),
+						(int)(count * sizeof(float))) == count * (qint64)sizeof(float))
+				{
+					renderedMono.assign(buf.begin(), buf.end());
+					outFs = rate;
+					diskHit = true;
+				}
+			}
+		}
+	}
+
+	try
+	{
+		// WORLD analysis/synthesis is not thread-safe: serialize
+		// cache-miss renders (export inline + background worker can
+		// otherwise synth the same cold phrase concurrently).
+		std::lock_guard<std::mutex> synthLock(Engine::utauSynthMutex());
+		worldline::PhraseSynth synth;
+		if (!diskHit)
+		{
+		for (const auto& phone : phrase.phones)
+		{
+			auto buffer = m_bank.bufferFor(phone.entry);
+			if (!buffer || buffer->size() == 0)
+				continue;
+			if (outFs == 0)
+				outFs = buffer->sampleRate();
+			std::vector<double> mono;
+			mono.reserve(buffer->size());
+			for (size_t i = 0; i < buffer->size(); ++i)
+			{
+				const auto& frame = buffer->data()[i];
+				mono.push_back((frame[0] + frame[1]) * 0.5);
+			}
+			std::string frqData;
+			{
+				const int dot = phone.entry.wavPath.lastIndexOf('.');
+				if (dot > 0)
+				{
+					const QString frqPath = phone.entry.wavPath.left(dot) + "_" +
+							phone.entry.wavPath.mid(dot + 1) + ".frq";
+					QFile frqFile(frqPath);
+					if (frqFile.open(QIODevice::ReadOnly))
+					{
+						const QByteArray bytes = frqFile.readAll();
+						frqData.assign(bytes.constData(), bytes.size());
+					}
+				}
+			}
+			const double stretch = phoneStretch(phone.velocity);
+			const double skipOverMs = std::max(0.0, phone.entry.preutteranceMs * stretch - phone.preutterMs);
+			const double durCorrection = phone.preutterMs - phone.tailIntrudeMs + phone.tailOverlapMs;
+			double durRequired = phone.durationMs + durCorrection + skipOverMs;
+			durRequired = std::max(durRequired, phone.entry.consonantMs);
+			durRequired = std::ceil(durRequired / 50.0 + 0.5) * 50.0;
+
+			// Per-phoneme pitch bend (cents rel. tone, 5-tick samples).
+			const double pitchLeadingMs = phone.entry.preutteranceMs * stretch;
+			const double intervalMs = 5.0 * 60000.0 / (phrase.tempo * 480.0);
+			const double pitchCountMs = (phone.positionMs + phone.envelope[4][0]) -
+					(phone.positionMs - pitchLeadingMs);
+			const int pitchCount = std::max(0, (int)std::ceil(
+					pitchCountMs * phrase.tempo / 60000.0 * 480.0 / 5.0));
+			std::vector<int> bend(pitchCount, 0);
+			for (int i = 0; i < pitchCount; ++i)
+			{
+				const double sampleMs = phone.positionMs - pitchLeadingMs + i * intervalMs;
+				bend[i] = std::clamp((int)std::lround(
+						pitchCentsAt(phrase, sampleMs) - phone.tone * 100.0), -2048, 2047);
+			}
+
+			SynthRequest request{};
+			request.sample_fs = buffer->sampleRate();
+			request.sample_length = static_cast<int32_t>(mono.size());
+			request.sample = mono.data();
+			request.frq_length = static_cast<int32_t>(frqData.size());
+			request.frq = frqData.data();
+			request.tone = phone.tone;
+			request.con_vel = phone.velocity;
+			request.offset = phone.entry.offsetMs;
+			request.required_length = durRequired;
+			request.consonant = phone.entry.consonantMs;
+			request.cut_off = phone.entry.cutoffMs;
+			{
+				// Never play past the decoded buffer (some banks
+				// overstate segment durations; worldline Trim OOBs).
+				const double bufDurMs = (double)buffer->size() * 1000.0
+						/ std::max(1, (int)buffer->sampleRate());
+				request.offset = std::clamp(request.offset, 0.0, std::max(0.0, bufDurMs - 10.0));
+				const double availMs = bufDurMs - request.offset;
+				if (request.cut_off < 0)
+					request.cut_off = -std::clamp(-request.cut_off, 10.0, std::max(10.0, availMs - 10.0));
+				request.consonant = std::clamp(request.consonant, 1.0, std::max(1.0, availMs * 0.95));
+			}
+			// OU: volume = VOL (0 for direct phones), modulation = MOD*0.01,
+			// flag_g = GEN expression, flag_P = NORM expression (default 86).
+			request.volume = phone.direct ? 0.0 : phone.volume;
+			request.modulation = phone.modulation / 100.0;
+			request.tempo = phrase.tempo;
+			request.flag_g = phone.flagG;
+			request.flag_P = phone.flagP;
+			request.flag_Mv = 100;
+			if (!bend.empty())
+			{
+				request.pitch_bend_length = static_cast<int32_t>(bend.size());
+				request.pitch_bend = bend.data();
+			}
+			const double posRelMs = (phone.positionMs - phone.preutterMs) - phrase.startMs;
+			const double lengthMs = phone.envelope[4][0] - phone.envelope[0][0];
+			const double fadeInMs = phone.envelope[1][0] - phone.envelope[0][0];
+			const double fadeOutMs = phone.envelope[4][0] - phone.envelope[3][0];
+			synth.AddRequest(request, posRelMs, skipOverMs, lengthMs, fadeInMs, fadeOutMs, nullptr);
+		}
+		if (outFs == 0)
+			return nullptr;
+		const int frames = (int)std::ceil((phrase.endMs - phrase.startMs) / 10.0);
+		std::vector<double> f0(frames), gender(frames, 0.5), tension(frames, 0.5),
+				breathiness(frames, 0.5), voicing(frames, 1.0);
+		QMap<QString, QMap<double, double>> curvesCopy;
+		{
+			std::lock_guard<std::mutex> lock(m_cacheMutex);
+			for (const char* ab : {"genc", "brec", "tenc", "voic"})
+			{
+				const auto cit = m_partCurves.constFind(QString::fromLatin1(ab));
+				if (cit != m_partCurves.constEnd())
+					curvesCopy.insert(QString::fromLatin1(ab), cit.value());
+			}
+		}
+		auto sampleCurve = [&curvesCopy](const QString& abbr, double tick, double def) {
+			const auto cit = curvesCopy.constFind(abbr);
+			if (cit == curvesCopy.constEnd() || cit->isEmpty())
+				return def;
+			const auto& curve = cit.value();
+			if (tick < curve.firstKey() || tick > curve.lastKey())
+				return def;
+			auto it = curve.upperBound(tick);
+			if (it == curve.constBegin())
+				return it.value();
+			--it;
+			if (it.key() == tick)
+				return it.value();
+			auto nx = std::next(it);
+			if (nx == curve.constEnd())
+				return def;
+			const double span = nx.key() - it.key();
+			if (span <= 0)
+				return it.value();
+			return it.value() + (nx.value() - it.value()) * (tick - it.key()) / span;
+		};
+		for (int i = 0; i < frames; ++i)
+		{
+			const double absMs = phrase.startMs + i * 10.0;
+			const double cents = pitchCentsAt(phrase, absMs);
+			f0[i] = 440.0 * std::pow(2.0, (cents / 100.0 - 69.0) / 12.0);
+			if (!m_partCurves.isEmpty() && phrase.msPerTick > 0)
+			{
+				const double tick = phrase.startTick + (absMs - phrase.startMs) / phrase.msPerTick;
+				gender[i] = 0.5 + 0.005 * sampleCurve(QStringLiteral("genc"), tick, 0);
+				tension[i] = 0.5 + 0.005 * sampleCurve(QStringLiteral("tenc"), tick, 0);
+				breathiness[i] = 0.5 + 0.005 * sampleCurve(QStringLiteral("brec"), tick, 0);
+				voicing[i] = std::clamp(0.01 * sampleCurve(QStringLiteral("voic"), tick, 100), 0.0, 1.0);
+			}
+		}
+		synth.SetCurves(f0.data(), gender.data(), tension.data(), breathiness.data(),
+				voicing.data(), frames, nullptr);
+		renderedMono = synth.Synth(nullptr);
+		if (renderedMono.empty())
+		{
+			qWarning("[UTAU] worldline phrase synth returned no audio");
+			return nullptr;
+		}
+		} // if (!diskHit)
+		if (!diskHit)
+		{
+			std::lock_guard<std::mutex> cacheLock(diskCacheMutex);
+			QDir().mkpath(QFileInfo(diskCachePath).absolutePath());
+			QFile cacheFile(diskCachePath);
+			if (cacheFile.open(QIODevice::WriteOnly))
+			{
+				QDataStream out(&cacheFile);
+				out.writeRawData("LMMSUTAU", 8);
+				out << (qint32)outFs << (qint32)renderedMono.size();
+				std::vector<float> buf(renderedMono.begin(), renderedMono.end());
+				out.writeRawData(reinterpret_cast<const char*>(buf.data()),
+						(int)(buf.size() * sizeof(float)));
+			}
+		}
+		audio->samples = toEngineStereo(renderedMono, outFs);
+
+		// Direct phones (DIR expression): OU zeroes their synth volume
+		// (done above) and overlays the raw oto samples with the phone
+		// envelope. Place them with the same geometry as the concat
+		// path: slice sample 0 at position - preutter*stretch.
+		auto envelopeGain = [](const PhrasePhone& phone, double tRelMs) {
+			const auto& e = phone.envelope;
+			if (tRelMs <= e[0][0])
+				return e[0][1] / 100.0;
+			for (int i = 1; i < 5; ++i)
+			{
+				if (tRelMs <= e[i][0])
+				{
+					const double x0 = e[i - 1][0], y0 = e[i - 1][1];
+					const double x1 = e[i][0], y1 = e[i][1];
+					if (x1 <= x0)
+						return y1 / 100.0;
+					return (y0 + (y1 - y0) * (tRelMs - x0) / (x1 - x0)) / 100.0;
+				}
+			}
+			return e[4][1] / 100.0;
+		};
+		const double engineRate = getSampleRate();
+		for (const auto& phone : phrase.phones)
+		{
+			if (!phone.direct)
+				continue;
+			auto buffer = m_bank.bufferFor(phone.entry);
+			if (!buffer || buffer->size() == 0)
+				continue;
+			const double stretch = phoneStretch(phone.velocity);
+			const double pitchLeadingMs = phone.entry.preutteranceMs * stretch;
+			const double sliceStartMs = phone.positionMs - pitchLeadingMs;
+			const double bufRate = buffer->sampleRate();
+			const double durMs = phone.envelope[4][0] + pitchLeadingMs;
+			const long long outFrames = std::llround(durMs * engineRate / 1000.0);
+			for (long long f = 0; f < outFrames; ++f)
+			{
+				const double tMs = sliceStartMs + (double)f * 1000.0 / engineRate;
+				const long long idx = std::llround((tMs - phrase.startMs) * engineRate / 1000.0);
+				if (idx < 0 || idx >= (long long)audio->samples.size())
+					continue;
+				const double srcMs = phone.entry.offsetMs + (tMs - sliceStartMs);
+				const double srcPos = srcMs * bufRate / 1000.0;
+				const size_t si = (size_t)srcPos;
+				if (si + 1 >= buffer->size())
+					continue;
+				const double frac = srcPos - (double)si;
+				const double s0 = (buffer->data()[si][0] + buffer->data()[si][1]) * 0.5;
+				const double s1 = (buffer->data()[si + 1][0] + buffer->data()[si + 1][1]) * 0.5;
+				const double gain = envelopeGain(phone, tMs - phone.positionMs);
+				const float s = (float)((s0 * (1.0 - frac) + s1 * frac) * gain);
+				audio->samples[(size_t)idx][0] += s;
+				audio->samples[(size_t)idx][1] += s;
+			}
+		}
+	}
+	catch (...)
+	{
+		qWarning("[UTAU] worldline phrase render failed");
+		return nullptr;
+	}
+	return audio;
+}
+
+bool UtauInstrument::renderPhoneExternal(const PhrasePhone& phone, const Phrase& phrase,
+		std::vector<SampleFrame>& sliceOut)
+{
+	const QString exe = PathUtil::toAbsolute(m_externalResampler);
+	if (m_externalResampler.isEmpty() || !QFileInfo::exists(exe))
+		return false;
+	const double stretch = phoneStretch(phone.velocity);
+	const double skipOverMs = std::max(0.0, phone.entry.preutteranceMs * stretch - phone.preutterMs);
+	const double durCorrection = phone.preutterMs - phone.tailIntrudeMs + phone.tailOverlapMs;
+	double durRequired = phone.durationMs + durCorrection + skipOverMs;
+	durRequired = std::max(durRequired, phone.entry.consonantMs);
+	durRequired = std::ceil(durRequired / 50.0 + 0.5) * 50.0;
+
+	const double pitchLeadingMs = phone.entry.preutteranceMs * stretch;
+	const double intervalMs = 5.0 * 60000.0 / (phrase.tempo * 480.0);
+	const double pitchCountMs = (phone.positionMs + phone.envelope[4][0]) -
+			(phone.positionMs - pitchLeadingMs);
+	const int pitchCount = std::max(0, (int)std::ceil(
+			pitchCountMs * phrase.tempo / 60000.0 * 480.0 / 5.0));
+	std::vector<int> bend(pitchCount, 0);
+	for (int i = 0; i < pitchCount; ++i)
+	{
+		const double sampleMs = phone.positionMs - pitchLeadingMs + i * intervalMs;
+		bend[i] = std::clamp((int)std::lround(pitchCentsAt(phrase, sampleMs) - phone.tone * 100.0),
+				-2048, 2047);
+	}
+
+	static const char* toneNames[] = {"C", "C#", "D", "D#", "E", "F",
+			"F#", "G", "G#", "A", "A#", "B"};
+	const QString toneName = QString::fromLatin1(toneNames[phone.tone % 12]) +
+			QString::number(phone.tone / 12 - 1);
+	auto num = [](double v) { return QLocale::c().toString(v, 'g', 10); };
+
+	auto encodeInt12 = [](const std::vector<int>& data) {
+		static const char* alphabet =
+				"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+		QString out;
+		QString last;
+		int dups = 0;
+		for (int dval : data)
+		{
+			int v = dval < 0 ? dval + 4096 : dval;
+			v &= 0xFFF;
+			QString b;
+			b.append(QChar::fromLatin1(alphabet[(v >> 6) & 0x3F]));
+			b.append(QChar::fromLatin1(alphabet[v & 0x3F]));
+			if (b == last)
+			{
+				++dups;
+			}
+			else if (dups == 0)
+			{
+				out += b;
+			}
+			else
+			{
+				out += QLatin1Char('#') + QString::number(dups) + QLatin1Char('#') + b;
+				dups = 0;
+			}
+			last = b;
+		}
+		if (dups != 0)
+			out += QLatin1Char('#') + QString::number(dups) + QLatin1Char('#');
+		return out;
+	};
+
+	const QDir cacheDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
+			QStringLiteral("/lmms-utau"));
+	cacheDir.mkpath(QStringLiteral("."));
+	const QString outPath = cacheDir.filePath(QStringLiteral("resamp_") +
+			QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".wav"));
+
+	// VOCALOID4 segments live packed in .ddb (no WAV file exists to
+	// hand the resampler): materialize the decoded segment to a
+	// temp WAV and pass that path instead of the pseudo-path.
+	QString inputPath = phone.entry.wavPath;
+	QString tempInPath;
+	if (phone.entry.segOffset >= 0)
+	{
+		auto segBuffer = m_bank.bufferFor(phone.entry);
+		if (!segBuffer || segBuffer->size() == 0)
+			return false;
+		tempInPath = cacheDir.filePath(QStringLiteral("resamp_in_") +
+				QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".wav"));
+		QFile waveFile(tempInPath);
+		if (!waveFile.open(QIODevice::WriteOnly))
+			return false;
+		const int rate = std::max(1, (int)segBuffer->sampleRate());
+		const quint32 dataBytes = static_cast<quint32>(segBuffer->size() * 2 * 2);
+		auto putU32 = [&waveFile](quint32 v) {
+			const char b[4] = {static_cast<char>(v & 0xFF), static_cast<char>((v >> 8) & 0xFF),
+				static_cast<char>((v >> 16) & 0xFF), static_cast<char>((v >> 24) & 0xFF)};
+			waveFile.write(b, 4);
+		};
+		auto putU16 = [&waveFile](quint16 v) {
+			const char b[2] = {static_cast<char>(v & 0xFF), static_cast<char>((v >> 8) & 0xFF)};
+			waveFile.write(b, 2);
+		};
+		waveFile.write("RIFF", 4); putU32(36 + dataBytes); waveFile.write("WAVE", 4);
+		waveFile.write("fmt ", 4); putU32(16); putU16(1); putU16(2);
+		putU32(static_cast<quint32>(rate)); putU32(static_cast<quint32>(rate * 4));
+		putU16(4); putU16(16);
+		waveFile.write("data", 4); putU32(dataBytes);
+		QByteArray pcm;
+		pcm.reserve(static_cast<int>(segBuffer->size() * 4));
+		for (size_t i = 0; i < segBuffer->size(); ++i)
+			for (int chn = 0; chn < 2; ++chn)
+			{
+				const qint16 v = static_cast<qint16>(std::clamp(
+						segBuffer->data()[i][chn] * 32767.0f, -32767.0f, 32767.0f));
+				pcm.append(static_cast<char>(v & 0xFF));
+				pcm.append(static_cast<char>((v >> 8) & 0xFF));
+			}
+		waveFile.write(pcm);
+		waveFile.close();
+		inputPath = tempInPath;
+	}
+
+	// Per-phoneme flag string from expressions (OU GetResamplerFlags:
+	// flag letter + signed value), then the user/global flags string.
+	QString exprFlags;
+	if (phone.flagG != 0)
+		exprFlags += QStringLiteral("g%1").arg(phone.flagG);
+	if (phone.flagB != 0)
+		exprFlags += QStringLiteral("B%1").arg(phone.flagB);
+	if (phone.flagH != 0)
+		exprFlags += QStringLiteral("H%1").arg(phone.flagH);
+	exprFlags += QStringLiteral("P%1").arg(phone.flagP);
+
+	QStringList args;
+	args << inputPath << outPath << toneName << QString::number(phone.velocity)
+			<< exprFlags + m_resamplerFlags << num(phone.entry.offsetMs) << num(durRequired)
+			<< num(phone.entry.consonantMs) << num(phone.entry.cutoffMs)
+			<< QString::number((int)std::lround(phone.volume))
+			<< QString::number((int)std::lround(phone.modulation))
+			<< QLatin1Char('!') + num(phrase.tempo) << encodeInt12(bend);
+
+	QProcess process;
+	process.setProgram(exe);
+	process.setArguments(args);
+	process.start();
+	if (!process.waitForFinished(15000))
+	{
+		process.kill();
+		qWarning("[UTAU] external resampler timed out: %s", qPrintable(exe));
+		QFile::remove(outPath);
+		if (!tempInPath.isEmpty())
+			QFile::remove(tempInPath);
+		return false;
+	}
+	if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
+	{
+		qWarning("[UTAU] external resampler %s failed (exit %d)", qPrintable(exe),
+				process.exitCode());
+		QFile::remove(outPath);
+		if (!tempInPath.isEmpty())
+			QFile::remove(tempInPath);
+		return false;
+	}
+	auto outBuffer = SampleBuffer::fromFile(outPath);
+	QFile::remove(outPath);
+	if (!tempInPath.isEmpty())
+		QFile::remove(tempInPath);
+	if (!outBuffer || outBuffer->size() == 0)
+		return false;
+	std::vector<double> mono;
+	mono.reserve(outBuffer->size());
+	for (size_t i = 0; i < outBuffer->size(); ++i)
+	{
+		const auto& frame = outBuffer->data()[i];
+		mono.push_back((frame[0] + frame[1]) * 0.5);
+	}
+	sliceOut = toEngineStereo(mono, outBuffer->sampleRate());
+	double slicePeak = 0.0;
+	for (double v : mono)
+		slicePeak = std::max(slicePeak, std::abs(v));
+	if (slicePeak == 0.0)
+		qWarning("[UTAU] external resampler produced silence for '%s' (tone %s) - falling back",
+				qPrintable(phone.entry.wavPath), qPrintable(toneName));
+	return !sliceOut.empty() && slicePeak > 0.0;
+}
+
+bool UtauInstrument::renderPhoneSimple(const PhrasePhone& phone, std::vector<SampleFrame>& sliceOut,
+		size_t* loopStartOut, size_t* loopEndOut)
+{
+	auto buffer = m_bank.bufferFor(phone.entry);
+	if (!buffer || buffer->size() == 0)
+		return false;
+	Sample sample(buffer);
+	sample.setFrequency(DefaultBaseFreq);
+	const double rate = static_cast<double>(buffer->sampleRate());
+	const int totalFrames = static_cast<int>(buffer->size());
+	auto msToFrames = [rate](double ms) { return (int)std::lround(ms * rate / 1000.0); };
+	const int startFrame = std::clamp(msToFrames(phone.entry.offsetMs), 0, totalFrames - 1);
+	int endFrame;
+	if (phone.entry.cutoffMs < 0)
+		endFrame = std::clamp(msToFrames(phone.entry.offsetMs - phone.entry.cutoffMs),
+				startFrame + 1, totalFrames);
+	else
+		endFrame = std::clamp(totalFrames - msToFrames(phone.entry.cutoffMs),
+				startFrame + 1, totalFrames);
+	int loopStartFrame = std::clamp(
+			msToFrames(phone.entry.offsetMs + phone.entry.consonantMs), startFrame, endFrame - 1);
+	if (loopStartFrame <= startFrame)
+		loopStartFrame = startFrame + (endFrame - startFrame) / 2;
+	sample.setAllPointFrames(startFrame, endFrame, loopStartFrame, endFrame);
+
+	const double stretch = phoneStretch(phone.velocity);
+	const double skipOverMs = std::max(0.0, phone.entry.preutteranceMs * stretch - phone.preutterMs);
+	const double durCorrection = phone.preutterMs - phone.tailIntrudeMs + phone.tailOverlapMs;
+	double durRequired = phone.durationMs + durCorrection + skipOverMs;
+	durRequired = std::max(durRequired, phone.entry.consonantMs);
+	durRequired = std::ceil(durRequired / 50.0 + 0.5) * 50.0;
+
+	const size_t frames = (size_t)std::max(1.0, (double)std::lround(durRequired * getSampleRate() / 1000.0));
+	sliceOut.assign(frames, SampleFrame());
+	Sample::PlaybackState state;
+	state.setFrameIndex(startFrame);
+	const double ratio = std::pow(2.0, static_cast<double>(phone.entry.nominalPitch - phone.tone) / 12.0);
+	sample.play(sliceOut.data(), &state, frames, Sample::Loop::On, ratio);
+	if (loopStartOut || loopEndOut)
+	{
+		// Oto loop points in slice frames (same conversion as preview).
+		const double conv = (getSampleRate() / rate) * ratio;
+		const size_t ls = (size_t)std::lround((loopStartFrame - startFrame) * conv);
+		const size_t le = (size_t)std::lround((endFrame - startFrame) * conv);
+		if (loopStartOut)
+			*loopStartOut = ls;
+		if (loopEndOut)
+			*loopEndOut = std::min(le, sliceOut.size());
+	}
+	return true;
+}
+
+std::shared_ptr<UtauInstrument::PhraseAudio> UtauInstrument::renderPhraseConcat(const Phrase& phrase)
+{
+	auto audio = std::make_shared<PhraseAudio>();
+	audio->startMs = phrase.startMs;
+	const double engineRate = getSampleRate();
+	const size_t totalFrames = (size_t)std::max(1.0,
+			(double)std::lround((phrase.endMs - phrase.startMs) * engineRate / 1000.0));
+	audio->samples.assign(totalFrames, SampleFrame());
+
+	auto envelopeGain = [](const PhrasePhone& phone, double tRelMs) {
+		const auto& e = phone.envelope;
+		if (tRelMs <= e[0][0])
+			return e[0][1] / 100.0;
+		for (int i = 1; i < 5; ++i)
+		{
+			if (tRelMs <= e[i][0])
+			{
+				const double x0 = e[i - 1][0], y0 = e[i - 1][1];
+				const double x1 = e[i][0], y1 = e[i][1];
+				if (x1 <= x0)
+					return y1 / 100.0;
+				return (y0 + (y1 - y0) * (tRelMs - x0) / (x1 - x0)) / 100.0;
+			}
+		}
+		return e[4][1] / 100.0;
+	};
+
+	// Collect envelope-applied segments first so placement can be
+	// convergence-corrected (OU SharpWavtool phase compensation)
+	// before mixing.
+	struct Segment
+	{
+		std::vector<SampleFrame> samples; // envelope already applied
+		long long startIdx = 0;
+		long long correction = 0;
+		const PhrasePhone* phone = nullptr;
+	};
+	std::vector<Segment> segments;
+	for (const auto& phone : phrase.phones)
+	{
+		std::vector<SampleFrame> slice;
+		bool ok = false;
+		if (phone.direct)
+		{
+			// Direct phones bypass the resampler: raw oto slice.
+			auto buffer = m_bank.bufferFor(phone.entry);
+			if (buffer && buffer->size() > 0)
+			{
+				const double bufRate = buffer->sampleRate();
+				const long long startFrame = std::llround(phone.entry.offsetMs * bufRate / 1000.0);
+				long long lenFrames;
+				const double totalMs = (double)buffer->size() * 1000.0 / bufRate;
+				if (phone.entry.cutoffMs < 0)
+					lenFrames = std::llround(-phone.entry.cutoffMs * bufRate / 1000.0);
+				else
+					lenFrames = std::llround((totalMs - phone.entry.offsetMs - phone.entry.cutoffMs) * bufRate / 1000.0);
+				lenFrames = std::clamp(lenFrames, 0LL, (long long)buffer->size() - startFrame);
+				std::vector<double> mono;
+				mono.reserve((size_t)std::max(0LL, lenFrames));
+				for (long long i = 0; i < lenFrames; ++i)
+				{
+					const auto& fr = buffer->data()[(size_t)(startFrame + i)];
+					mono.push_back((fr[0] + fr[1]) * 0.5);
+				}
+				slice = toEngineStereo(mono, (int)bufRate);
+				ok = !slice.empty();
+			}
+		}
+		else if (m_engineMode == 2)
+		{
+			ok = renderPhoneExternal(phone, phrase, slice);
+			if (!ok)
+			{
+				// Resampler failed/silent: fall back to the simple
+				// slice so the note still sounds (at constant
+				// pitch) instead of disappearing entirely.
+				ok = renderPhoneSimple(phone, slice, nullptr, nullptr);
+			}
+		}
+		else
+		{
+			size_t loopStartIdx = 0, loopEndIdx = 0;
+			ok = renderPhoneSimple(phone, slice, &loopStartIdx, &loopEndIdx);
+			if (ok && !slice.empty())
+			{
+				// Simple engine: apply the pitch-bend curve (pitch
+				// points + PITD + detune + vibrato, via pitchCentsAt)
+				// by varispeed-warping the constant-ratio slice.
+				// Worldline gets this via its f0 curve and external
+				// resamplers via their bend input; simple slices were
+				// previously rendered at constant pitch.
+				const double warpStretch = phoneStretch(phone.velocity);
+				const double warpStartMs = phone.positionMs -
+						phone.entry.preutteranceMs * warpStretch;
+				std::vector<float> bends(slice.size());
+				float maxAbsBend = 0.0f;
+				for (size_t i = 0; i < slice.size(); ++i)
+				{
+					const double tMs = warpStartMs + (double)i * 1000.0 / engineRate;
+					const float b = (float)(pitchCentsAt(phrase, tMs) - phone.tone * 100.0);
+					bends[i] = b;
+					maxAbsBend = std::max(maxAbsBend, std::abs(b));
+				}
+				if (maxAbsBend > 1.0f)
+				{
+					std::vector<SampleFrame> warped(slice.size());
+					const size_t loopRegionLen =
+							loopEndIdx > loopStartIdx ? loopEndIdx - loopStartIdx : 0;
+					double pos = 0.0;
+					for (size_t i = 0; i < slice.size(); ++i)
+					{
+						if (pos >= (double)slice.size() && loopRegionLen > 0)
+							pos = (double)loopStartIdx +
+									std::fmod(pos - (double)loopStartIdx,
+											(double)loopRegionLen);
+						const size_t i0 = std::min((size_t)pos, slice.size() - 1);
+						const size_t i1 = std::min(i0 + 1, slice.size() - 1);
+						const float frac = (float)(pos - (double)i0);
+						warped[i][0] = slice[i0][0] * (1.0f - frac) + slice[i1][0] * frac;
+						warped[i][1] = slice[i0][1] * (1.0f - frac) + slice[i1][1] * frac;
+						pos += std::pow(2.0, (double)bends[i] / 1200.0);
+						if (pos >= (double)slice.size() && loopRegionLen == 0)
+							pos = (double)slice.size() - 1;
+					}
+					slice = std::move(warped);
+				}
+			}
+		}
+		if (!ok || slice.empty())
+			continue;
+		const double stretch = phoneStretch(phone.velocity);
+		// OU SharpWavtool geometry: slice sample `skipOver` lands at
+		// position-preutter, so slice sample 0 sits at
+		// position - preutter*stretch (pitch leading). Samples before
+		// the envelope p0 get zero gain, discarding the skip region
+		// exactly like OU (the old +skipOver placement shifted every
+		// overlapped phone late by 2*skipOver).
+		const double sliceStartMs = phone.positionMs - phone.entry.preutteranceMs * stretch;
+		Segment seg;
+		seg.phone = &phone;
+		seg.samples.resize(slice.size());
+		for (size_t i = 0; i < slice.size(); ++i)
+		{
+			const double tMs = sliceStartMs + (double)i * 1000.0 / engineRate;
+			const double gain = envelopeGain(phone, tMs - phone.positionMs);
+			seg.samples[i][0] = slice[i][0] * (float)gain;
+			seg.samples[i][1] = slice[i][1] * (float)gain;
+		}
+		seg.startIdx = std::lround((sliceStartMs - phrase.startMs) * engineRate / 1000.0);
+		segments.push_back(std::move(seg));
+	}
+	if (segments.empty())
+		return nullptr;
+
+	// Convergence: shift each segment by at most half a period so its
+	// head phase aligns with the previous segment's tail in the
+	// overlap region (correlation search; OU uses peak-phase math).
+	std::vector<double> mixMono(audio->samples.size(), 0.0);
+	auto placeSegment = [&](const Segment& seg, bool applyToAudio) {
+		for (size_t i = 0; i < seg.samples.size(); ++i)
+		{
+			const long long idx = seg.startIdx + seg.correction + (long long)i;
+			if (idx < 0 || idx >= (long long)audio->samples.size())
+				continue;
+			if (applyToAudio)
+			{
+				audio->samples[(size_t)idx][0] += seg.samples[i][0];
+				audio->samples[(size_t)idx][1] += seg.samples[i][1];
+			}
+			mixMono[(size_t)idx] += (seg.samples[i][0] + seg.samples[i][1]) * 0.5;
+		}
+	};
+	for (size_t si = 0; si < segments.size(); ++si)
+	{
+		auto& seg = segments[si];
+		if (si > 0)
+		{
+			const double cents = pitchCentsAt(phrase, seg.phone->positionMs);
+			const double freq = 440.0 * std::pow(2.0, (cents / 100.0 - 69.0) / 12.0);
+			if (freq > 20.0)
+			{
+				const long long period = std::max(2LL, std::llround(engineRate / freq));
+				const long long maxLag = period / 2;
+				// Overlap span between previous mix end and this segment.
+				long long overlapBegin = seg.startIdx;
+				long long overlapEnd = seg.startIdx + (long long)seg.samples.size();
+				// Previous content ends where mix is nonzero tail region:
+				// use the previous segment's placed end as the bound.
+				const auto& prev = segments[si - 1];
+				overlapEnd = std::min(overlapEnd, prev.startIdx + prev.correction + (long long)prev.samples.size());
+				double bestScore = -1e30;
+				long long bestLag = 0;
+				for (long long lag = (overlapEnd > overlapBegin ? -maxLag : 0);
+						lag <= (overlapEnd > overlapBegin ? maxLag : 0); ++lag)
+				{
+					double score = 0;
+					for (long long idx = overlapBegin; idx < overlapEnd; ++idx)
+					{
+						if (idx < 0 || idx >= (long long)mixMono.size())
+							continue;
+						const long long sampleIdx = idx - (seg.startIdx + lag);
+						if (sampleIdx < 0 || sampleIdx >= (long long)seg.samples.size())
+							continue;
+						const double s = (seg.samples[(size_t)sampleIdx][0] + seg.samples[(size_t)sampleIdx][1]) * 0.5;
+						score += mixMono[(size_t)idx] * s;
+					}
+					if (score > bestScore)
+					{
+						bestScore = score;
+						bestLag = lag;
+					}
+				}
+				seg.correction = bestLag;
+			}
+		}
+		placeSegment(seg, true);
+	}
+	return audio;
+}
+
+std::shared_ptr<UtauInstrument::PhraseAudio> UtauInstrument::renderPhrase(const Phrase& phrase)
+{
+	auto audio = (m_engineMode == 0)
+			? renderPhraseWorldline(phrase) : renderPhraseConcat(phrase);
+	if (!audio || audio->samples.empty())
+		return audio;
+	// Vibrato volume-link (OU dynamics modulation), applied post-synth.
+	const double rate = getSampleRate();
+	for (const auto& note : phrase.notes)
+	{
+		if (note.vibVolLink == 0 || note.vibLength <= 0)
+			continue;
+		const double durMs = std::max(1.0, note.endMs - note.startMs);
+		const long long begin = std::llround((note.startMs - audio->startMs) * rate / 1000.0);
+		const long long end = std::llround((note.endMs - audio->startMs) * rate / 1000.0);
+		for (long long i = std::max(0LL, begin);
+				i < std::min(end, (long long)audio->samples.size()); ++i)
+		{
+			const double tMs = (double)i * 1000.0 / rate + audio->startMs - note.startMs;
+			const double factor = evalVibratoVolFactor(note.vibLength, note.vibPeriod,
+					note.vibIn, note.vibOut, note.vibShift, note.vibVolLink, tMs, durMs);
+			audio->samples[(size_t)i][0] *= (float)factor;
+			audio->samples[(size_t)i][1] *= (float)factor;
+		}
+	}
+	return audio;
+}
+
+std::vector<SampleFrame> UtauInstrument::toEngineStereo(const std::vector<double>& mono, int fs) const
+{
+	std::vector<SampleFrame> out;
+	if (mono.empty() || fs <= 0)
+		return out;
+	const double ratio = getSampleRate() / static_cast<double>(fs);
+	const size_t outFrames = (size_t)std::llround(mono.size() * ratio);
+	out.resize(outFrames);
+	for (size_t i = 0; i < outFrames; ++i)
+	{
+		const double pos = static_cast<double>(i) / ratio;
+		const size_t idx = static_cast<size_t>(pos);
+		const double frac = pos - static_cast<double>(idx);
+		double s = mono[idx];
+		if (idx + 1 < mono.size())
+			s = mono[idx] * (1.0 - frac) + mono[idx + 1] * frac;
+		out[i] = SampleFrame(static_cast<float>(s), static_cast<float>(s));
+	}
+	return out;
+}
+
+// --- Worker ------------------------------------------------------------------
+// Shared render thread pool: phrase renders run in parallel across
+// cores (half the logical processors, capped at 8, leaving headroom
+// for UI/audio/OS on normal machines). One pool for all tracks, so
+// total concurrency stays bounded regardless of track count.
+struct RenderPool
+{
+	std::mutex mutex;
+	std::condition_variable cvWork;
+	std::queue<std::function<void()>> tasks;
+	int idle = 0;
+	int workers = 0;
+	bool stop = false;
+	std::vector<std::thread> threads;
+
+	explicit RenderPool(int n) : workers(n)
+	{
+		for (int i = 0; i < n; ++i)
+			threads.emplace_back([this]() { loop(); });
+	}
+	~RenderPool()
+	{
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			stop = true;
+		}
+		cvWork.notify_all();
+		for (auto& t : threads)
+			if (t.joinable())
+				t.join();
+	}
+	void loop()
+	{
+#if defined(Q_OS_WIN)
+		// Background rendering must not starve the GUI/audio threads.
+		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+		while (true)
+		{
+			std::function<void()> task;
+			{
+				std::unique_lock<std::mutex> lock(mutex);
+				++idle;
+				cvWork.wait(lock, [this]() { return stop || !tasks.empty(); });
+				--idle;
+				if (stop && tasks.empty())
+					return;
+				task = std::move(tasks.front());
+				tasks.pop();
+			}
+			task();
+		}
+	}
+	void submit(std::function<void()> task)
+	{
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			tasks.push(std::move(task));
+		}
+		cvWork.notify_one();
+	}
+};
+RenderPool& renderPool()
+{
+	static RenderPool pool([]() {
+		unsigned hw = std::thread::hardware_concurrency();
+		return hw == 0 ? 2 : (int)std::min(8u, std::max(2u, hw / 2));
+	}());
+	return pool;
+}
+
+void UtauInstrument::insertPhraseCache(const QString& key, std::shared_ptr<PhraseAudio> audio)
+{
+	if (!audio)
+		return;
+	const size_t bytes = audio->samples.size() * sizeof(SampleFrame);
+	std::lock_guard<std::mutex> lock(m_cacheMutex);
+	const auto it = m_phraseCache.find(key);
+	if (it != m_phraseCache.end())
+		m_phraseCacheBytes -= it.value()->samples.size() * sizeof(SampleFrame);
+	else
+		m_phraseCacheOrder.push_back(key);
+	m_phraseCacheBytes += bytes;
+	m_phraseCache[key] = audio;
+	// Bounded memory: evict oldest-inserted phrases (disk cache still
+	// holds Worldline audio; external phrases re-render on demand).
+	constexpr size_t kMaxPhraseCacheBytes = 384ull * 1024 * 1024;
+	while (m_phraseCacheBytes > kMaxPhraseCacheBytes && !m_phraseCacheOrder.isEmpty())
+	{
+		const QString oldest = m_phraseCacheOrder.front();
+		m_phraseCacheOrder.erase(m_phraseCacheOrder.begin());
+		auto oit = m_phraseCache.find(oldest);
+		if (oit != m_phraseCache.end())
+		{
+			m_phraseCacheBytes -= oit.value()->samples.size() * sizeof(SampleFrame);
+			m_phraseCache.erase(oit);
+		}
+	}
+}
+
+void UtauInstrument::clearPhraseCache()
+{
+	std::lock_guard<std::mutex> lock(m_cacheMutex);
+	m_phraseCache.clear();
+	m_phraseCacheOrder.clear();
+	m_phraseCacheBytes = 0;
+}
+
+void UtauInstrument::workerLoop()
+{
+	uint64_t renderedVersion = 0;
+	while (true)
+	{
+		std::shared_ptr<const Snapshot> snap;
+		{
+			std::unique_lock<std::mutex> lock(m_workerMutex);
+			m_workerCv.wait(lock, [&]() {
+				return m_workerStop.load() || m_forceRender.load() ||
+						m_queuedVersion != renderedVersion;
+			});
+			if (m_workerStop.load())
+				return;
+			m_forceRender = false;
+			renderedVersion = m_queuedVersion;
+		}
+		{
+			std::lock_guard<std::mutex> slock(m_snapshotMutex);
+			snap = m_snapshot;
+		}
+		if (!snap || snap->phrases.isEmpty())
+		{
+			emit preRenderFinished(0, false);
+			continue;
+		}
+		if (auto* song = Engine::getSong(); song && song->isExporting())
+		{
+			// Export renders inline on the export thread; the
+			// worker must not render concurrently with it.
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			continue;
+		}
+		int done = 0;
+		// Render phrases nearest the current playhead first, so pressing
+		// play in the middle of the song gets audio quickly.
+		QVector<int> order;
+		order.reserve(snap->phrases.size());
+		for (int i = 0; i < snap->phrases.size(); ++i)
+			order.push_back(i);
+		const double playheadMs = songPosMs();
+		// OU RenderPriority buckets: phrase containing the playhead,
+		// then future phrases by distance, then past phrases last.
+		auto bucket = [&](const Phrase& p) {
+			if (playheadMs >= p.startMs && playheadMs <= p.endMs)
+				return 0;
+			return p.startMs > playheadMs ? 1 : 2;
+		};
+		std::sort(order.begin(), order.end(), [&](int a, int b) {
+			const auto& pa = snap->phrases[a];
+			const auto& pb = snap->phrases[b];
+			const int ba = bucket(pa), bb = bucket(pb);
+			if (ba != bb)
+				return ba < bb;
+			if (ba == 1)
+				return pa.startMs < pb.startMs;
+			if (ba == 2)
+				return pa.endMs > pb.endMs;
+			return pa.startMs < pb.startMs;
+		});
+		// Fast path: everything already cached (the common case after
+		// clip moves / seeks) - finish without per-phrase work.
+		{
+			bool allCached = true;
+			{
+				std::lock_guard<std::mutex> lock(m_cacheMutex);
+				for (const auto& p : snap->phrases)
+					if (!m_phraseCache.contains(p.hashKey)) { allCached = false; break; }
+			}
+			if (allCached)
+			{
+				qWarning("[UTAU] Render finished: %d/%d phrases",
+						(int)snap->phrases.size(), (int)snap->phrases.size());
+				emit preRenderFinished((int)snap->phrases.size(), false);
+				continue;
+			}
+		}
+		bool superseded = false;
+		QVector<int> failed;
+		// Parallel batch: submit every uncached phrase (already in
+		// playhead-priority order) to the shared render pool and wait
+		// for completion. Tasks recheck supersede/stop before rendering;
+		// the coordinator thread waits on the latch. A newer snapshot
+		// supersedes this pass by version check (rendered phrases stay
+		// cached by content hash); rendering only ever ends when every
+		// phrase of the newest snapshot is rendered.
+		auto renderBatch = [&](const QVector<int>& indices, QVector<int>& failedOut) {
+			failedOut.clear();
+			if (indices.isEmpty())
+				return;
+			std::mutex doneMutex;
+			std::condition_variable doneCv;
+			int remaining = (int)indices.size();
+			std::mutex failedMutex;
+			for (int idx : indices)
+			{
+				renderPool().submit([&, idx]() {
+					auto finishOne = [&]() {
+						std::lock_guard<std::mutex> lock(doneMutex);
+						if (--remaining == 0)
+							doneCv.notify_all();
+					};
+					if (m_workerStop.load() || m_snapshotVersion.load() != renderedVersion)
+					{
+						finishOne();
+						return;
+					}
+					const auto& phrase = snap->phrases[idx];
+					auto audio = renderPhrase(phrase);
+					if (audio && !audio->samples.empty())
+					{
+						insertPhraseCache(phrase.hashKey, audio);
+					}
+					else
+					{
+						qWarning("[UTAU] phrase render failed (will retry): '%s'",
+								qPrintable(phrase.hashKey.left(80)));
+						std::lock_guard<std::mutex> lock(failedMutex);
+						failedOut.push_back(idx);
+					}
+					finishOne();
+				});
+			}
+			std::unique_lock<std::mutex> lock(doneMutex);
+			doneCv.wait(lock, [&]() { return remaining == 0; });
+		};
+		QVector<int> todo;
+		todo.reserve(order.size());
+		for (int idx : order)
+		{
+			bool cached = false;
+			{
+				std::lock_guard<std::mutex> lock(m_cacheMutex);
+				cached = m_phraseCache.contains(snap->phrases[idx].hashKey);
+			}
+			if (cached)
+				++done;
+			else
+				todo.push_back(idx);
+		}
+		renderBatch(todo, failed);
+		done += (int)todo.size() - (int)failed.size();
+		if (m_workerStop.load())
+			return;
+		if (m_snapshotVersion.load() != renderedVersion)
+			continue;
+		// Retry failed phrases until they render (or a newer snapshot
+		// supersedes this pass, or the instrument is destroyed):
+		// rendering never stops with notes unrendered.
+		while (!failed.isEmpty())
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			if (m_workerStop.load())
+				return;
+			if (m_snapshotVersion.load() != renderedVersion)
+			{
+				superseded = true;
+				break;
+			}
+			QVector<int> stillFailed;
+			const int before = (int)failed.size();
+			renderBatch(failed, stillFailed);
+			done += before - (int)stillFailed.size();
+			if (m_snapshotVersion.load() != renderedVersion)
+			{
+				superseded = true;
+				break;
+			}
+			failed = stillFailed;
+		}
+		if (superseded)
+			continue;
+		m_forceRender.exchange(false);
+		qWarning("[UTAU] Render finished: %d/%d phrases", done, (int)snap->phrases.size());
+		emit preRenderFinished(done, false);
+	}
+}
+
+// --- Direct voicebank preview (editor click/hold) --------------------------
+// Auditions one phoneme straight from the bank, extended the way the
+// engine itself extends phonemes (Worldline long render, or the simple
+// engine's internal oto loop bake) - no output-domain looping, so no
+// seam. Sustains while held (keys and notes alike), fades on release.
+// Monophonic: a new preview replaces the old.
+// Live-note preview hook: piano-widget clicks/glissando and external
+// MIDI reach us here via NotePlayHandles (audio thread), so the bake
+// itself is queued to the GUI thread. Only while stopped - during
+// playback/export the phrase engine owns the sound.
+bool UtauInstrument::handleMidiEvent(const MidiEvent& event, const TimePos& time, f_cnt_t offset)
+{
+	Q_UNUSED(time) Q_UNUSED(offset)
+	if (auto* song = Engine::getSong();
+			!song || (!song->isPlaying() && !song->isExporting()))
+	{
+		if (event.type() == MidiNoteOn && event.velocity() > 0)
+		{
+			const int key = event.key();
+			const int vel = event.velocity();
+			QMetaObject::invokeMethod(this, [this, key, vel]() {
+				previewVoicebankNote(key, QString(), QString(),
+						std::max(vel, 80), true, 0);
+			}, Qt::QueuedConnection);
+		}
+		else if (event.type() == MidiNoteOff)
+		{
+			stopVoicebankPreview();
+		}
+	}
+	return true;
+}
+
+void UtauInstrument::publishPreviewVoice(const PreviewSlice& sliceInfo, int baseKey)
+{
+	auto voice = std::make_shared<PreviewVoice>();
+	voice->samples = sliceInfo.samples;
+	voice->loopStart = 0;
+	voice->loopEnd = sliceInfo.samples ? sliceInfo.samples->size() : 0;
+	voice->loop = false; // baked slice already carries phoneme extension
+	voice->baseKey = baseKey;
+	{
+		std::lock_guard<std::mutex> lock(m_previewMutex);
+		m_previewVoice = voice;
+	}
+}
+
+void UtauInstrument::enqueuePreviewBake(int midiKey, const UtauOtoEntry& entry,
+		const QString& lyric, int vel100, int vel127, const QString& cacheKey,
+		const std::shared_ptr<PreviewVoice>& expectedVoice)
+{
+	PreviewJob job;
+	job.midiKey = midiKey;
+	job.entry = entry;
+	job.lyric = lyric;
+	job.cacheKey = cacheKey;
+	job.vel100 = vel100;
+	job.vel127 = vel127;
+	job.generation = ++m_previewGeneration;
+	job.expectedVoice = expectedVoice;
+	{
+		std::lock_guard<std::mutex> lock(m_previewWorkMutex);
+		m_pendingPreviewJob = job;
+		m_hasPendingPreviewJob = true;
+	}
+	m_previewWorkCv.notify_all();
+}
+
+// Bake a preview slice at a true pitch (Worldline extension, simple
+// fallback) - the expensive part of previewVoicebankNote, callable
+// from the preview bake thread. Returns nullptr on failure.
+std::shared_ptr<const std::vector<SampleFrame>> UtauInstrument::bakePreviewSlice(
+		const UtauOtoEntry& entry, int midiKey, const QString& lyric,
+		const QString& cacheKey, int vel100, int vel127)
+{
+	const double previewDurMs = 6000.0;
+	const double stretchP = phoneStretch(vel100);
+	const double preMs = entry.preutteranceMs * stretchP;
+	std::vector<SampleFrame> slice;
+	bool baked = false;
+	{
+		Phrase previewPhrase;
+		previewPhrase.startMs = -preMs;
+		previewPhrase.endMs = previewDurMs;
+		previewPhrase.tempo = Engine::getSong()
+				? Engine::getSong()->tempoModel().value() : 120.0;
+		if (previewPhrase.tempo <= 0)
+			previewPhrase.tempo = 120.0;
+		previewPhrase.startTick = 0;
+		previewPhrase.msPerTick = 60000.0 / previewPhrase.tempo / 48.0;
+		SnapNote sn;
+		sn.lyric = lyric;
+		sn.pitch = midiKey;
+		sn.velocity = vel100;
+		sn.startMs = 0;
+		sn.endMs = previewDurMs;
+		previewPhrase.notes.push_back(sn);
+		PhrasePhone phone;
+		phone.entry = entry;
+		phone.tone = midiKey;
+		phone.velocity = vel100;
+		phone.volume = 100;
+		phone.atk = 100;
+		phone.dec = 0;
+		phone.modulation = 0;
+		phone.modp = 0;
+		phone.flagP = 86;
+		phone.direct = false;
+		phone.crossfade = true;
+		phone.positionMs = 0;
+		phone.endMs = previewDurMs;
+		phone.preutterMs = preMs;
+		phone.overlapMs = 0;
+		phone.durationMs = previewDurMs;
+		phone.envelope[0][0] = -preMs;         phone.envelope[0][1] = 0;
+		phone.envelope[1][0] = 0;               phone.envelope[1][1] = 100;
+		phone.envelope[2][0] = previewDurMs * 0.5; phone.envelope[2][1] = 100;
+		phone.envelope[3][0] = previewDurMs - 35;  phone.envelope[3][1] = 100;
+		phone.envelope[4][0] = previewDurMs;    phone.envelope[4][1] = 0;
+		previewPhrase.phones.push_back(phone);
+		previewPhrase.hashKey = QStringLiteral("preview|") + cacheKey;
+		if (auto audio = renderPhraseWorldline(previewPhrase);
+				audio && !audio->samples.empty())
+		{
+			slice = audio->samples;
+			const float gain = vel127 / 127.0f;
+			float peak = 0.0f;
+			for (auto& fr : slice)
+			{
+				fr[0] *= gain;
+				fr[1] *= gain;
+				peak = std::max({peak, std::abs(fr[0]), std::abs(fr[1])});
+			}
+			if (peak > 0.0f)
+				baked = true;
+			else
+			{
+				qWarning("[UTAU preview] worldline bake silent for '%s', falling back",
+						qPrintable(entry.alias));
+				slice.clear();
+			}
+		}
+	}
+	if (!baked)
+	{
+		PhrasePhone phone;
+		phone.entry = entry;
+		phone.tone = midiKey;
+		phone.velocity = vel100;
+		phone.durationMs = previewDurMs;
+		phone.preutterMs = entry.preutteranceMs * stretchP;
+		if (!renderPhoneSimple(phone, slice) || slice.empty())
+			return nullptr;
+		const float gain = vel127 / 127.0f;
+		const size_t attackFrames = (size_t)std::max(1.0, getSampleRate() * 0.005);
+		for (size_t i = 0; i < slice.size(); ++i)
+		{
+			const float g = gain * (i < attackFrames
+					? (float)i / (float)attackFrames : 1.0f);
+			slice[i][0] *= g;
+			slice[i][1] *= g;
+		}
+	}
+	if (slice.empty())
+		return nullptr;
+	return std::make_shared<const std::vector<SampleFrame>>(std::move(slice));
+}
+
+// Background preview bakes: during drags/glissandi the sounding
+// voice glides (varispeed) while the true-pitch slice bakes here;
+// on completion it replaces the glided voice if it is still the
+// live one (latest generation, not released).
+void UtauInstrument::previewBakeLoop()
+{
+#if defined(Q_OS_WIN)
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+	while (true)
+	{
+		PreviewJob job;
+		{
+			std::unique_lock<std::mutex> lock(m_previewWorkMutex);
+			m_previewWorkCv.wait(lock, [&]() {
+				return m_previewWorkStop || m_hasPendingPreviewJob;
+			});
+			if (m_previewWorkStop)
+				return;
+			job = m_pendingPreviewJob;
+			m_hasPendingPreviewJob = false;
+		}
+		if (auto* song = Engine::getSong(); song && song->isExporting())
+			continue; // never bake previews during export
+		auto samples = bakePreviewSlice(job.entry, job.midiKey, job.lyric,
+				job.cacheKey, job.vel100, job.vel127);
+		if (!samples)
+			continue;
+		PreviewSlice sliceInfo;
+		sliceInfo.samples = samples;
+		sliceInfo.loopStart = 0;
+		sliceInfo.loopEnd = samples->size();
+		{
+			std::lock_guard<std::mutex> lock(m_previewMutex);
+			while (m_previewCache.size() > 64)
+				m_previewCache.erase(m_previewCache.begin());
+			m_previewCache[job.cacheKey] = sliceInfo;
+		}
+		auto newVoice = std::make_shared<PreviewVoice>();
+		newVoice->samples = samples;
+		newVoice->loopStart = 0;
+		newVoice->loopEnd = samples->size();
+		newVoice->loop = false;
+		newVoice->baseKey = job.midiKey;
+		{
+			std::lock_guard<std::mutex> lock(m_previewMutex);
+			if (job.generation != m_previewGeneration.load() ||
+					m_previewVoice != job.expectedVoice ||
+					job.expectedVoice->releasing.load())
+				continue;
+			m_previewVoice = newVoice;
+		}
+	}
+}
+
+void UtauInstrument::previewVoicebankNote(int midiKey, const QString& lyric,
+		const QString& voiceColor, int velocity, bool sustainLoop, int toneShift)
+{
+	if (!m_bank.isLoaded() || !isTrackAudible())
+		return;
+	const QString effLyric = lyric.isEmpty() ? m_defaultLyric : lyric;
+	const QString effColor = voiceColor.isEmpty() ? m_defaultColor : voiceColor;
+	const int vel127 = std::clamp(velocity, 1, 127);
+	const int vel100 = std::clamp(vel127 * 100 / 127, 1, 100);
+	// Glide-revive is only for note drags (same lyric, rapid-fire
+	// steps). Discrete auditions must fresh-attack, or clicking
+	// ka->ki->ku just glides the old vowel with no consonants.
+	const auto previewNow = std::chrono::steady_clock::now();
+	const bool glideCandidate = effLyric == m_lastPreviewLyric &&
+			std::chrono::duration_cast<std::chrono::milliseconds>(
+					previewNow - m_lastPreviewTime).count() < 300;
+	m_lastPreviewLyric = effLyric;
+	m_lastPreviewTime = previewNow;
+
+	UtauOtoEntry entry;
+	QString matched;
+	const int effPhon = effectivePhonemizerFor(effLyric);
+	// OU tone-shift semantics: oto lookup at tone+shift (source slice
+	// changes), sung at the written tone (phone.tone = midiKey).
+	const int lookupPitch = midiKey + toneShift;
+	bool found = selectEntryFor(m_bank, effLyric, lookupPitch, QString(), QString(),
+			0, 0, effPhon, effColor, 0, QString(), entry, matched);
+	if (!found && effPhon != 3)
+		found = selectEntryFor(m_bank, effLyric, lookupPitch, QString(), QString(),
+				0, 0, 3, effColor, 0, QString(), entry, matched);
+	if (!found)
+	{
+		qWarning("[UTAU preview] no alias for lyric '%s' key %d color '%s'",
+				qPrintable(effLyric), midiKey, qPrintable(effColor));
+		return;
+	}
+
+	const QString cacheKey = entry.wavPath + QLatin1Char('|') + entry.alias +
+			QLatin1Char('|') + QString::number(midiKey) +
+			QLatin1Char('|') + QString::number(lookupPitch) +
+			QLatin1Char('|') + QString::number(vel100);
+	PreviewSlice sliceInfo;
+	bool cacheHit = false;
+	{
+		std::lock_guard<std::mutex> lock(m_previewMutex);
+		const auto sliceIt = m_previewCache.constFind(cacheKey);
+		if (sliceIt != m_previewCache.constEnd())
+		{
+			sliceInfo = sliceIt.value();
+			cacheHit = true;
+		}
+	}
+	if (!cacheHit)
+	{
+		std::shared_ptr<PreviewVoice> activeVoice;
+		{
+			std::lock_guard<std::mutex> lock(m_previewMutex);
+			activeVoice = m_previewVoice;
+		}
+		if (activeVoice && glideCandidate && glideVoicebankPreview(midiKey))
+		{
+			// Drag/glissando step with a voice sounding: glide it now
+			// and bake the true-pitch slice on the preview thread,
+			// which swaps it in when ready (no GUI-thread bake hitch).
+			enqueuePreviewBake(midiKey, entry, effLyric, vel100, vel127,
+					cacheKey, activeVoice);
+			return;
+		}
+		auto bakedSamples = bakePreviewSlice(entry, midiKey, effLyric,
+				cacheKey, vel100, vel127);
+		if (!bakedSamples)
+			return;
+		sliceInfo.samples = bakedSamples;
+		sliceInfo.loopStart = 0;
+		sliceInfo.loopEnd = bakedSamples->size();
+		{
+			std::lock_guard<std::mutex> lock(m_previewMutex);
+			while (m_previewCache.size() > 64)
+				m_previewCache.erase(m_previewCache.begin());
+			m_previewCache[cacheKey] = sliceInfo;
+		}
+	}
+
+	publishPreviewVoice(sliceInfo, midiKey);
+}
+
+void UtauInstrument::stopVoicebankPreview()
+{
+	std::shared_ptr<PreviewVoice> voice;
+	{
+		std::lock_guard<std::mutex> lock(m_previewMutex);
+		voice = m_previewVoice;
+	}
+	if (voice)
+		voice->releasing = true;
+}
+
+bool UtauInstrument::glideVoicebankPreview(int midiKey)
+{
+	std::shared_ptr<PreviewVoice> voice;
+	{
+		std::lock_guard<std::mutex> lock(m_previewMutex);
+		voice = m_previewVoice;
+	}
+	if (!voice || !voice->samples || voice->samples->empty())
+		return false;
+	if (voice->posFrames >= (double)(voice->loopEnd ? voice->loopEnd : voice->samples->size()))
+		return false;
+	// A voice in its release fade (glissando note-off just before
+	// this note-on) is revived instead of rebaked.
+	voice->releasing.store(false);
+	voice->targetCents.store(std::clamp((double)(midiKey - voice->baseKey) * 100.0, -2400.0, 2400.0));
+	return true;
+}
+
+void UtauInstrument::mixPreviewVoice(SampleFrame* workingBuffer, f_cnt_t frames)
+{
+	if (auto* song = Engine::getSong(); song && song->isExporting())
+		return; // never let a GUI preview leak into an offline render
+	std::shared_ptr<PreviewVoice> voice;
+	{
+		std::lock_guard<std::mutex> lock(m_previewMutex);
+		voice = m_previewVoice;
+	}
+	if (!voice || !voice->samples || voice->samples->empty())
+		return;
+	const auto& samples = *voice->samples;
+	const double rate = getSampleRate() > 0 ? getSampleRate() : 44100.0;
+	const float releaseStep = 1.0f / (float)std::max(1.0, 0.08 * rate);
+	const size_t fadeFrames = (size_t)std::max(1.0, 0.08 * rate);
+	// The baked slice already carries the phoneme's own length
+	// extension (see previewVoicebankNote); playback is linear with
+	// an end fade - no looping seam.
+	const size_t naturalEnd = voice->loopEnd > 0 ? voice->loopEnd : samples.size();
+	bool finished = false;
+	// Portamento: current pitch exponentially approaches the target
+	// (70 ms time constant) instead of stepping per semitone/block.
+	const double smoothAlpha = 1.0 - std::exp(-1.0 / (0.07 * rate));
+	for (f_cnt_t i = 0; i < frames; ++i)
+	{
+		if (voice->loop && voice->loopEnd > voice->loopStart &&
+				voice->posFrames >= (double)voice->loopEnd)
+		{
+			const double loopSpan = (double)(voice->loopEnd - voice->loopStart);
+			voice->posFrames = voice->loopStart +
+					std::fmod(voice->posFrames - voice->loopStart, loopSpan);
+		}
+		else if (!voice->loop && voice->posFrames >= (double)naturalEnd)
+		{
+			finished = true;
+			break;
+		}
+		if (voice->posFrames >= (double)samples.size())
+		{
+			finished = true;
+			break;
+		}
+		if (voice->releasing.load())
+		{
+			voice->gain -= releaseStep;
+			if (voice->gain <= 0.0f)
+			{
+				voice->gain = 0.0f;
+				finished = true;
+				break;
+			}
+		}
+		float g = voice->gain;
+		if (!voice->loop)
+		{
+			const double remaining = (double)naturalEnd - voice->posFrames;
+			if (remaining < (double)fadeFrames)
+				g *= (float)(remaining / (double)fadeFrames);
+		}
+		// Linear-interpolated playback at the voice ratio (1.0 for a
+		// normal bake; != 1 while gliding during note drags).
+		const size_t idx = (size_t)voice->posFrames;
+		const double frac = voice->posFrames - (double)idx;
+		const SampleFrame& s0 = samples[idx];
+		const SampleFrame& s1 = idx + 1 < samples.size() ? samples[idx + 1] : s0;
+		workingBuffer[i][0] += (s0[0] * (1.0f - (float)frac) + s1[0] * (float)frac) * g;
+		workingBuffer[i][1] += (s0[1] * (1.0f - (float)frac) + s1[1] * (float)frac) * g;
+		voice->currentCents += (voice->targetCents.load() - voice->currentCents) * smoothAlpha;
+		voice->posFrames += std::pow(2.0, voice->currentCents / 1200.0);
+	}
+	if (finished || (!voice->loop && voice->posFrames >= naturalEnd))
+	{
+		std::lock_guard<std::mutex> lock(m_previewMutex);
+		if (m_previewVoice == voice)
+			m_previewVoice.reset();
+	}
+}
+
+// --- Playback ------------------------------------------------------------------
+void UtauInstrument::play(SampleFrame* workingBuffer)
+{
+	static std::atomic<int> playCalls{0};
+	const int callNo = playCalls.fetch_add(1);
+	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
+	if (!isTrackAudible())
+	{
+		// Muted/off track: stay silent and never trigger inline renders.
+		zeroSampleFrames(workingBuffer, frames);
+		m_outputPosMs = songPosMs();
+		m_outputInit = true;
+		return;
+	}
+	if (auto* song = Engine::getSong();
+			song && !song->isPlaying() && !song->isExporting())
+	{
+		// Paused (e.g. scrubbing the playhead): stay silent but keep the
+		// output position synced so playback starts at the right place.
+		zeroSampleFrames(workingBuffer, frames);
+		m_outputPosMs = songPosMs();
+		m_outputInit = true;
+		mixPreviewVoice(workingBuffer, frames);
+		return;
+	}
+	const double periodMs = frames * 1000.0 / getSampleRate();
+	const double actualMs = songPosMs();
+	const bool exporting = Engine::getSong() && Engine::getSong()->isExporting();
+	if (!m_outputInit || std::abs(actualMs - m_outputPosMs) > 50.0)
+	{
+		m_outputPosMs = actualMs;
+		if (m_outputInit && !exporting)
+		{
+			// Seek/loop jump: ask the worker to reprioritize phrases
+			// nearest the new playhead. The worker polls this atomic
+			// between phrases; no render work happens on this thread.
+			m_forceRender = true;
+		}
+	}
+	m_outputInit = true;
+
+	zeroSampleFrames(workingBuffer, frames);
+
+	std::shared_ptr<const Snapshot> snap;
+	{
+		std::lock_guard<std::mutex> lock(m_snapshotMutex);
+		snap = m_snapshot;
+	}
+	if ((!snap || snap->phrases.isEmpty()) && exporting)
+	{
+		// Offline export only: the GUI timer may have been starved, so
+		// build the snapshot now. Realtime playback never builds or
+		// renders on the audio thread (that caused dropouts/stutter);
+		// unrendered phrases simply stay silent until the worker —
+		// which renders nearest-the-playhead first — catches up.
+		refreshSnapshot();
+		std::lock_guard<std::mutex> lock(m_snapshotMutex);
+		snap = m_snapshot;
+	}
+	if (snap)
+	{
+		const double rate = getSampleRate();
+		for (const auto& phrase : snap->phrases)
+		{
+			if (phrase.endMs < m_outputPosMs)
+				continue;
+			if (phrase.startMs >= m_outputPosMs + periodMs)
+				break;
+			std::shared_ptr<PhraseAudio> audio;
+			{
+				std::lock_guard<std::mutex> lock(m_cacheMutex);
+				const auto it = m_phraseCache.constFind(phrase.hashKey);
+				if (it != m_phraseCache.constEnd())
+					audio = it.value();
+			}
+			if (!audio && exporting)
+			{
+				// Export renders inline (no realtime deadline). Realtime
+				// playback never renders on the audio thread: a blocking
+				// Worldline phrase synth here overruns the audio period
+				// and audibly stutters/drops chunks of the song.
+				audio = renderPhrase(phrase);
+				if (audio)
+				{
+					insertPhraseCache(phrase.hashKey, audio);
+				}
+			}
+			if (!audio)
+			{
+				// Ask the worker to bring this phrase forward (it
+				// renders nearest-the-playhead first); throttled so
+				// a sustained miss does not churn the ordering.
+				if (callNo % 50 == 0)
+					m_forceRender = true;
+				continue;
+			}
+			// Cached audio is content-keyed and position-relative:
+			// mix it at the phrase's CURRENT snapshot position, not the
+			// absolute startMs stamped in at render time (stale after
+			// clip moves - reading from it lands past the phrase).
+			const double segStart = std::max(m_outputPosMs, phrase.startMs);
+			const double audioEndMs = phrase.startMs +
+					(double)audio->samples.size() * 1000.0 / rate;
+			const double segEnd = std::min(m_outputPosMs + periodMs, audioEndMs);
+			if (segEnd <= segStart)
+				continue;
+			const size_t srcIdx = (size_t)std::lround((segStart - phrase.startMs) * rate / 1000.0);
+			const size_t dstIdx = (size_t)std::lround((segStart - m_outputPosMs) * rate / 1000.0);
+			size_t count = (size_t)std::lround((segEnd - segStart) * rate / 1000.0);
+			count = std::min({count, audio->samples.size() - srcIdx,
+					(size_t)frames - dstIdx});
+			for (size_t i = 0; i < count; ++i)
+			{
+				workingBuffer[dstIdx + i][0] += audio->samples[srcIdx + i][0];
+				workingBuffer[dstIdx + i][1] += audio->samples[srcIdx + i][1];
+			}
+		}
+	}
+	// Preview voices are for stopped-state audition only (handled by
+	// the paused branch above); never leak a stale slice into playback.
+	if (auto* song = Engine::getSong(); !song || !song->isPlaying())
+		mixPreviewVoice(workingBuffer, frames);
+	m_outputPosMs += periodMs;
+}
+
+QString UtauInstrument::nodeName() const
+{
+	return utauinstrument_plugin_descriptor.name;
+}
+
+void UtauInstrument::setPortamentoMode(int mode)
+{
+	m_portamentoMode = (mode == 1) ? 1 : 0;
+	clearPhraseCache();
+	refreshSnapshot();
+}
+
+void UtauInstrument::saveSettings(QDomDocument& doc, QDomElement& parent)
+{
+	Q_UNUSED(doc)
+	parent.setAttribute("bank", m_bankFolder);
+	parent.setAttribute("defaultlyric", m_defaultLyric);
+	parent.setAttribute("engine", QString::number(m_engineMode));
+	parent.setAttribute("externalresampler", PathUtil::toShortestRelative(m_externalResampler));
+	parent.setAttribute("resamplerflags", m_resamplerFlags);
+	parent.setAttribute("phonemizer", QString::number(m_phonemizer));
+	parent.setAttribute("portamentomode", QString::number(m_portamentoMode));
+	parent.setAttribute("defaultcolor", m_defaultColor);
+	for (auto cit = m_partCurves.constBegin(); cit != m_partCurves.constEnd(); ++cit)
+	{
+		if (cit.value().isEmpty())
+			continue;
+		auto el = doc.createElement(QStringLiteral("partcurve"));
+		el.setAttribute(QStringLiteral("abbr"), cit.key());
+		QStringList pts;
+		for (auto pit = cit.value().constBegin(); pit != cit.value().constEnd(); ++pit)
+			pts.append(QStringLiteral("%1:%2").arg(pit.key(), 0, 'f', 1).arg(pit.value(), 0, 'g', 6));
+		el.setAttribute(QStringLiteral("points"), pts.join(QLatin1Char(',')));
+		parent.appendChild(el);
+	}
+}
+
+void UtauInstrument::loadSettings(const QDomElement& element)
+{
+	setDefaultLyric(element.attribute("defaultlyric"));
+	m_engineMode = element.attribute("engine", QStringLiteral("0")).toInt();
+	m_portamentoMode = element.attribute("portamentomode", "0").toInt() == 1 ? 1 : 0;
+	m_externalResampler = PathUtil::toAbsolute(element.attribute("externalresampler"));
+	m_resamplerFlags = element.attribute("resamplerflags");
+	{
+		const int savedPhonemizer = element.attribute("phonemizer", QStringLiteral("0")).toInt();
+		m_phonemizer = savedPhonemizer == 86 ? 0 : savedPhonemizer; // see phonemizerMenuEntries
+	}
+	m_defaultColor = element.attribute("defaultcolor");
+	m_partCurves.clear();
+	for (auto child = element.firstChildElement(QStringLiteral("partcurve"));
+			!child.isNull(); child = child.nextSiblingElement(QStringLiteral("partcurve")))
+	{
+		const QString points = child.attribute(QStringLiteral("points"));
+		if (!points.isEmpty())
+			setPartCurveSlot(child.attribute(QStringLiteral("abbr")), points);
+	}
+	const QString bank = element.attribute("bank");
+	if (!bank.isEmpty())
+		loadBank(PathUtil::toAbsolute(bank));
+}
+
+gui::PluginView* UtauInstrument::instantiateView(QWidget* parent)
+{
+	return new gui::UtauInstrumentView(this, parent);
+}
+
+namespace gui
+{
+
+UtauInstrumentView::UtauInstrumentView(Instrument* instrument, QWidget* parent) :
+	InstrumentView(instrument, parent)
+{
+	auto* layout = new QVBoxLayout(this);
+	layout->setContentsMargins(8, 8, 8, 8);
+
+	{
+		auto* headerTitle = new QLabel(tr("Phenomizer Engine U"), this);
+		headerTitle->setStyleSheet(QStringLiteral("font-weight: bold; font-size: 16px;"));
+		layout->addWidget(headerTitle);
+		auto* headerSub = new QLabel(tr("UTAU voicebanks — piano-roll notes sing through "
+				"oto.ini banks. Pick yours below."), this);
+		headerSub->setWordWrap(true);
+		layout->addWidget(headerSub);
+	}
+
+	m_portraitLabel = new QLabel(this);
+	m_portraitLabel->setAlignment(Qt::AlignCenter);
+	m_portraitLabel->setVisible(false);
+	layout->addWidget(m_portraitLabel);
+
+	m_bankLabel = new QLabel(tr("No voicebank loaded"), this);
+	m_bankLabel->setWordWrap(true);
+	layout->addWidget(m_bankLabel);
+
+	m_infoLabel = new QLabel(this);
+	m_infoLabel->setWordWrap(true);
+	layout->addWidget(m_infoLabel);
+
+	// Voicebank library dropdown: banks installed under the voicebanks
+	// directory from Settings -> Paths (plus common OpenUtau locations).
+	layout->addWidget(new QLabel(tr("Voicebank:"), this));
+	m_bankCombo = new CappedComboBox(this);
+	capComboPopup(m_bankCombo);
+	m_bankCombo->setToolTip(tr("Voicebanks found in the UTAU voicebanks directory "
+			"(Settings > Paths). Pick one to load it."));
+	connect(m_bankCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+			[this](int) {
+				if (!m_instrument || !m_bankCombo)
+					return;
+				const QString path = m_bankCombo->currentData().toString();
+				if (path.isEmpty())
+					return;
+				const QString current = m_instrument->bankFolder().isEmpty()
+						? QString()
+						: QDir::cleanPath(PathUtil::toAbsolute(m_instrument->bankFolder()));
+				if (QDir::cleanPath(path) == current)
+					return;
+				Engine::audioEngine()->requestChangeInModel();
+				m_instrument->loadBank(path);
+				Engine::audioEngine()->doneChangeInModel();
+				refresh();
+			});
+	layout->addWidget(m_bankCombo);
+
+	// VOCALOID4 banks: separate loader section. Pick a style's .ddi
+	// under the VoiceDB folder; segments decode in place at render
+	// time (nothing is extracted) and the Vocaloid phonemizer is
+	// selected automatically.
+
+	auto* lyricRow = new QHBoxLayout;
+	lyricRow->addWidget(new QLabel(tr("Default lyric (notes without lyric):"), this));
+	m_defaultLyricEdit = new QLineEdit(this);
+	m_defaultLyricEdit->setPlaceholderText(QStringLiteral("a"));
+	lyricRow->addWidget(m_defaultLyricEdit);
+	layout->addLayout(lyricRow);
+
+	connect(m_defaultLyricEdit, &QLineEdit::editingFinished, this, [this]() {
+		if (m_instrument)
+			m_instrument->setDefaultLyric(m_defaultLyricEdit->text());
+	});
+
+	// Resampler engine menu: built-in Worldline, simple playback, or an
+	// external classic UTAU resampler executable (e.g. TIPS/fresamp).
+	layout->addWidget(new QLabel(tr("Resampler engine:"), this));
+	m_engineCombo = new QComboBox(this);
+	m_engineCombo->addItems({tr("Worldline (built-in)"), tr("Simple playback"),
+			tr("External resampler (.exe)")});
+	layout->addWidget(m_engineCombo);
+
+	// Resampler library dropdown: .exe files in the resamplers directory
+	// from Settings -> Paths. Picking one switches to the external engine.
+	layout->addWidget(new QLabel(tr("External resampler:"), this));
+	m_resamplerCombo = new CappedComboBox(this);
+	capComboPopup(m_resamplerCombo);
+	m_resamplerCombo->setToolTip(tr("Resamplers found in the UTAU resamplers directory "
+			"(Settings > Paths). Picking one selects it and switches the engine "
+			"above to External resampler."));
+	connect(m_resamplerCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+			[this](int) {
+				if (!m_instrument || !m_resamplerCombo)
+					return;
+				const QString path = m_resamplerCombo->currentData().toString();
+				if (path.isEmpty())
+					return;
+				const QString current = m_instrument->externalResampler().isEmpty()
+						? QString()
+						: QDir::cleanPath(PathUtil::toAbsolute(m_instrument->externalResampler()));
+				if (QDir::cleanPath(path) == current && m_instrument->engineMode() == 2)
+					return;
+				m_instrument->setExternalResampler(path);
+				m_instrument->setEngineMode(2);
+				refresh();
+			});
+	layout->addWidget(m_resamplerCombo);
+
+	m_externalLabel = new QLabel(this);
+	m_externalLabel->setWordWrap(true);
+	layout->addWidget(m_externalLabel);
+
+	auto* flagsRow = new QHBoxLayout;
+	flagsRow->addWidget(new QLabel(tr("Resampler flags:"), this));
+	m_flagsEdit = new QLineEdit(this);
+	m_flagsEdit->setPlaceholderText(QStringLiteral("e.g. g-7P86Mv100"));
+	flagsRow->addWidget(m_flagsEdit);
+	layout->addLayout(flagsRow);
+	connect(m_flagsEdit, &QLineEdit::editingFinished, this, [this]() {
+		if (m_instrument)
+			m_instrument->setResamplerFlags(m_flagsEdit->text().trimmed());
+	});
+
+	connect(m_engineCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+			[this](int index) {
+				if (m_instrument)
+					m_instrument->setEngineMode(index);
+				refresh();
+			});
+
+	layout->addWidget(new QLabel(tr("Phonemizer:"), this));
+	// Two-level selection: language category first (the full UtauV
+	// list is far too long to browse flat), then the phonemizers in
+	// that category. AI-singer phonemizers are excluded (see
+	// phonemizerMenuEntries). Item data carries the registry code;
+	// legacy codes 0/1/2 keep their meaning, Direct (3) internal.
+	m_phonemizerCategoryCombo = new QComboBox(this);
+	{
+		const QMap<QString, QString> langNames = {
+				{QStringLiteral("JA"), tr("Japanese")},
+				{QStringLiteral("EN"), tr("English")},
+				{QStringLiteral("EN,JA"), tr("English-Japanese Hybrid")},
+				{QStringLiteral("KO"), tr("Korean")},
+				{QStringLiteral("ZH"), tr("Chinese")},
+				{QStringLiteral("ZH-YUE"), tr("Cantonese")},
+				{QStringLiteral("FR"), tr("French")},
+				{QStringLiteral("DE"), tr("German")},
+				{QStringLiteral("ES"), tr("Spanish")},
+				{QStringLiteral("FIL"), tr("Filipino")},
+				{QStringLiteral("IT"), tr("Italian")},
+				{QStringLiteral("PL"), tr("Polish")},
+				{QStringLiteral("PT"), tr("Portuguese")},
+				{QStringLiteral("RU"), tr("Russian")},
+				{QStringLiteral("TH"), tr("Thai")},
+				{QStringLiteral("TR"), tr("Turkish")},
+				{QStringLiteral("VI"), tr("Vietnamese")},
+				{QStringLiteral(""), tr("Default")}};
+		auto langDisplay = [&langNames](const QString& lang) {
+			return langNames.value(lang, lang);
+		};
+		QStringList langs;
+		for (const auto& e : UtauInstrument::phonemizerMenuEntries())
+			if (!langs.contains(e.language))
+				langs.append(e.language);
+		std::sort(langs.begin(), langs.end(), [&](const QString& a, const QString& b) {
+			if (a == QStringLiteral("JA"))
+				return true;
+			if (b == QStringLiteral("JA"))
+				return false;
+			return langDisplay(a).localeAwareCompare(langDisplay(b)) < 0;
+		});
+		for (const auto& lang : langs)
+			m_phonemizerCategoryCombo->addItem(langDisplay(lang), lang);
+		m_phonemizerCategoryCombo->setToolTip(tr("Phonemizer language category"));
+		const int jaIdx = m_phonemizerCategoryCombo->findData(QStringLiteral("JA"));
+		if (jaIdx >= 0)
+			m_phonemizerCategoryCombo->setCurrentIndex(jaIdx);
+	}
+	layout->addWidget(m_phonemizerCategoryCombo);
+	connect(m_phonemizerCategoryCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+			[this](int) {
+				if (m_phonemizerCategoryCombo)
+					repopulatePhonemizerCombo(
+							m_phonemizerCategoryCombo->currentData().toString());
+			});
+
+	m_phonemizerCombo = new CappedComboBox(this);
+	capComboPopup(m_phonemizerCombo);
+	m_phonemizerCombo->setToolTip(tr("How note lyrics are turned into oto aliases "
+			"(the OpenUtau/UtauV track phonemizer for this language)"));
+	connect(m_phonemizerCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+			[this](int) {
+				if (m_instrument && m_phonemizerCombo)
+					m_instrument->setPhonemizer(m_phonemizerCombo->currentData().toInt());
+			});
+	layout->addWidget(m_phonemizerCombo);
+
+	m_portamentoCheck = new QCheckBox(tr("Smooth note-to-note portamento"), this);
+	m_portamentoCheck->setToolTip(tr("On: portamento glides smoothly across the note boundary "
+		"(OpenUtau style). Off: legacy behavior, glide clipped at the note start."));
+	m_portamentoCheck->setChecked(m_instrument && m_instrument->portamentoMode() == 1);
+	connect(m_portamentoCheck, &QCheckBox::toggled, this, [this](bool on) {
+		if (m_instrument)
+			m_instrument->setPortamentoMode(on ? 1 : 0);
+	});
+	layout->addWidget(m_portamentoCheck);
+
+	repopulatePhonemizerCombo(QStringLiteral("JA"));
+
+	m_renderStatusLabel = new QLabel(tr("Render status: —"), this);
+	m_renderStatusLabel->setWordWrap(true);
+	layout->addWidget(m_renderStatusLabel);
+	auto* statusTimer = new QTimer(this);
+	connect(statusTimer, &QTimer::timeout, this, [this]() { refreshStatusOnly(); });
+	statusTimer->start(1000);
+
+	refresh();
+}
+
+void UtauInstrumentView::modelChanged()
+{
+	m_instrument = castModel<UtauInstrument>();
+	if (m_instrument)
+	{
+		connect(m_instrument, &Model::dataChanged, this, &UtauInstrumentView::refresh,
+				Qt::UniqueConnection);
+		connect(m_instrument, &UtauInstrument::preRenderFinished, this,
+				[this](int, bool) { refresh(); }, Qt::UniqueConnection);
+		if (m_defaultLyricEdit)
+			m_defaultLyricEdit->setText(m_instrument->defaultLyric());
+		if (m_flagsEdit)
+			m_flagsEdit->setText(m_instrument->resamplerFlags());
+	}
+	refresh();
+}
+
+void UtauInstrumentView::refreshStatusOnly()
+{
+	if (!m_instrument || !m_renderStatusLabel)
+		return;
+	const QString status = m_instrument->renderStatusText();
+	const QString text = tr("Render status: %1").arg(status);
+	if (m_renderStatusLabel->text() != text)
+	{
+		m_renderStatusLabel->setText(text);
+		const QString color = status.contains(tr("Ready")) ? QStringLiteral("#2e7d32")
+				: status.contains(tr("Rendering")) ? QStringLiteral("#b26a00")
+				: QStringLiteral("#888888");
+		m_renderStatusLabel->setStyleSheet(
+				QStringLiteral("color: %1; font-weight: bold;").arg(color));
+	}
+}
+
+void UtauInstrumentView::refresh()
+{
+	if (!m_instrument)
+		return;
+	refreshStatusOnly();
+	if (m_portamentoCheck)
+	{
+		const QSignalBlocker blocker(m_portamentoCheck);
+		m_portamentoCheck->setChecked(m_instrument->portamentoMode() == 1);
+	}
+	if (m_portraitLabel)
+	{
+		const QPixmap pm = m_instrument->instrumentPortrait();
+		const qint64 key = pm.isNull() ? 0 : pm.cacheKey();
+		if (key != m_lastPortraitKey)
+		{
+			m_lastPortraitKey = key;
+			if (pm.isNull())
+			{
+				m_portraitLabel->clear();
+				m_portraitLabel->setVisible(false);
+				m_portraitLabel->setFixedHeight(0);
+			}
+			else
+			{
+				// Fixed height (hard constraint the track window's
+				// forced resize cannot squeeze): pixmap scaled to
+				// exactly that height, so it can never crop or
+				// overflow onto the widgets below.
+				const QPixmap scaled = pm.scaled(300, 170, Qt::KeepAspectRatio,
+						Qt::SmoothTransformation);
+				m_portraitLabel->setPixmap(scaled);
+				m_portraitLabel->setFixedHeight(scaled.height());
+				m_portraitLabel->setVisible(true);
+			}
+		}
+	}
+	if (m_instrument->bank().isLoaded())
+	{
+		m_bankLabel->setText(m_instrument->bank().name());
+		m_infoLabel->setText(tr("%1 aliases\n%2")
+				.arg(m_instrument->bank().aliasCount())
+				.arg(m_instrument->bankFolder()));
+	}
+	else
+	{
+		m_bankLabel->setText(tr("No voicebank loaded"));
+		m_infoLabel->setText(tr("Pick a voicebank above to sing piano-roll notes "
+				"(set the library folder in Settings > Paths). Set per-note lyrics "
+				"in the piano roll; notes without a lyric use the default lyric."));
+	}
+
+	if (m_engineCombo)
+	{
+		const QSignalBlocker blocker(m_engineCombo);
+		m_engineCombo->setCurrentIndex(m_instrument->engineMode());
+	}
+	if (m_phonemizerCombo && m_phonemizerCategoryCombo)
+	{
+		// Sync category to the instrument phonemizer's language, then
+		// the filtered list selection (repopulating only on change).
+		QString lang = QStringLiteral("JA");
+		for (const auto& e : UtauInstrument::phonemizerMenuEntries())
+			if (e.code == m_instrument->phonemizer())
+			{
+				lang = e.language;
+				break;
+			}
+		{
+			const QSignalBlocker catBlocker(m_phonemizerCategoryCombo);
+			const int catIdx = m_phonemizerCategoryCombo->findData(lang);
+			if (catIdx >= 0)
+				m_phonemizerCategoryCombo->setCurrentIndex(catIdx);
+		}
+		if (lang != m_phonemizerShownLang)
+			repopulatePhonemizerCombo(lang);
+		else
+		{
+			const QSignalBlocker blocker(m_phonemizerCombo);
+			const int idx = m_phonemizerCombo->findData(m_instrument->phonemizer());
+			if (idx >= 0)
+				m_phonemizerCombo->setCurrentIndex(idx);
+		}
+	}
+	refreshBankCombo();
+	refreshResamplerCombo();
+	const bool external = m_instrument->engineMode() == 2;
+	if (m_externalLabel)
+	{
+		m_externalLabel->setEnabled(external);
+		m_externalLabel->setText(m_instrument->externalResampler().isEmpty()
+				? tr("No external resampler selected")
+				: PathUtil::toAbsolute(m_instrument->externalResampler()));
+	}
+	if (m_flagsEdit)
+		m_flagsEdit->setEnabled(external);
+}
+
+void UtauInstrumentView::repopulatePhonemizerCombo(const QString& language)
+{
+	if (!m_phonemizerCombo)
+		return;
+	m_phonemizerShownLang = language;
+	const QSignalBlocker blocker(m_phonemizerCombo);
+	m_phonemizerCombo->clear();
+	for (const auto& e : UtauInstrument::phonemizerMenuEntries())
+	{
+		if (e.language != language)
+			continue;
+		const QString label = e.author.isEmpty()
+				? QStringLiteral("[%1] %2").arg(e.tag, e.name)
+				: QStringLiteral("[%1] %2 (Contributed by %3)")
+						.arg(e.tag, e.name, e.author);
+		m_phonemizerCombo->addItem(label, e.code);
+	}
+	int idx = m_instrument
+			? m_phonemizerCombo->findData(m_instrument->phonemizer()) : -1;
+	m_phonemizerCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+}
+
+void UtauInstrumentView::refreshBankCombo()
+{
+	if (!m_bankCombo || !m_instrument)
+		return;
+	const QStringList roots = utauLibraryRoots(
+			QStringLiteral("utau_singers_dir"), QStringLiteral("Singers"));
+	const QString sig = roots.join(QLatin1Char('|'));
+	if (sig != m_lastSingersDir)
+	{
+		m_lastSingersDir = sig;
+		m_scannedBanks = scanVoicebanks(roots);
+	}
+	const QString current = m_instrument->bankFolder().isEmpty()
+			? QString()
+			: QDir::cleanPath(PathUtil::toAbsolute(m_instrument->bankFolder()));
+	const QSignalBlocker blocker(m_bankCombo);
+	m_bankCombo->clear();
+	bool hasCurrent = false;
+	for (const auto& e : m_scannedBanks)
+	{
+		if (QDir::cleanPath(e.second) == current)
+			hasCurrent = true;
+		m_bankCombo->addItem(e.first, e.second);
+	}
+	if (!current.isEmpty() && !hasCurrent)
+	{
+		QString display = m_instrument->bank().isLoaded()
+				? m_instrument->bank().name()
+				: QFileInfo(current).fileName();
+		if (display.isEmpty())
+			display = current;
+		m_bankCombo->insertItem(0, display, current);
+	}
+	if (m_bankCombo->count() == 0)
+		m_bankCombo->addItem(tr("(no voicebanks found - set the voicebanks "
+				"directory in Settings > Paths)"), QString());
+	const int idx = current.isEmpty() ? -1 : m_bankCombo->findData(current);
+	if (idx >= 0)
+		m_bankCombo->setCurrentIndex(idx);
+	capComboPopup(m_bankCombo);
+	m_bankCombo->setToolTip(current.isEmpty()
+			? tr("Voicebanks found in the UTAU voicebanks directory "
+					"(Settings > Paths). Pick one to load it.")
+			: current);
+}
+
+void UtauInstrumentView::refreshResamplerCombo()
+{
+	if (!m_resamplerCombo || !m_instrument)
+		return;
+	const QStringList roots = utauLibraryRoots(
+			QStringLiteral("utau_resamplers_dir"), QStringLiteral("Resamplers"));
+	const QString sig = roots.join(QLatin1Char('|'));
+	if (sig != m_lastResamplersDir)
+	{
+		m_lastResamplersDir = sig;
+		m_scannedResamplers = scanResamplers(roots);
+	}
+	const QString current = m_instrument->externalResampler().isEmpty()
+			? QString()
+			: QDir::cleanPath(PathUtil::toAbsolute(m_instrument->externalResampler()));
+	const QSignalBlocker blocker(m_resamplerCombo);
+	m_resamplerCombo->clear();
+	m_resamplerCombo->addItem(tr("(choose a resampler .exe)"), QString());
+	bool hasCurrent = false;
+	for (const auto& e : m_scannedResamplers)
+	{
+		if (QDir::cleanPath(e.second) == current)
+			hasCurrent = true;
+		m_resamplerCombo->addItem(e.first, e.second);
+	}
+	if (!current.isEmpty() && !hasCurrent)
+		m_resamplerCombo->insertItem(1, QFileInfo(current).fileName(), current);
+	const int idx = current.isEmpty() ? -1 : m_resamplerCombo->findData(current);
+	m_resamplerCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+	capComboPopup(m_resamplerCombo);
+	m_resamplerCombo->setToolTip(current.isEmpty()
+			? tr("Resamplers found in the UTAU resamplers directory "
+					"(Settings > Paths). Picking one selects it and switches "
+					"the engine above to External resampler.")
+			: current);
+}
+
+} // namespace gui
+
+extern "C"
+{
+
+Q_DECL_EXPORT Plugin* lmms_plugin_main(Model* model, void*)
+{
+	return new UtauInstrument(static_cast<InstrumentTrack*>(model));
+}
+
+} // extern "C"
+
+} // namespace lmms
