@@ -1128,7 +1128,7 @@ static const PhonemizerDef kPhonemizerRegistry[] = {
 	{35, "English Arpasing Phonemizer", "EN ARPA", "", "EN", "ArpasingPhonemizer", 2}, // ArpasingPhonemizer
 	{36, "Arpasing+ Phonemizer", "EN ARPA+", "Cadlaxa", "EN", "ArpasingPlusPhonemizer", 2}, // ArpasingPlusPhonemizer
 	{37, "English C+V Phonemizer", "EN C+V", "Cadlaxa", "EN", "EnglishCpVPhonemizer", 3}, // EnglishCpVPhonemizer
-	{38, "English to Japanese Phonemizer", "EN to JA", "TUBS", "EN", "ENtoJAPhonemizer", 3}, // ENtoJAPhonemizer
+	{38, "English to Japanese Phonemizer", "EN to JA", "TUBS", "EN", "ENtoJAPhonemizer", 6}, // ENtoJAPhonemizer (EN G2P -> JA syllable -> VCV)
 	{39, "English VCCV Phonemizer", "EN VCCV", "cubialpha & Mim", "EN", "EnglishVCCVPhonemizer", 2}, // EnglishVCCVPhonemizer
 	{40, "English X-SAMPA phonemizer", "EN X-SAMPA", "Lotte V", "EN", "EnXSampaPhonemizer", 3}, // EnXSampaPhonemizer
 	{4, "English–Japanese Hybrid (Akyra)", "EN-JA Hybrid VCV+VCCV", "Akyra", "EN,JA", "JP+EN VCV+VCCVphenomizer", 4}, // JP+EN VCV+VCCVphenomizer
@@ -1302,9 +1302,279 @@ static QString mapEnToJaVowel(const QString& enLyric, bool tail)
 	return QStringLiteral("\u3046");
 }
 
+
+// --- EN -> JA conversion (strategy 6): English G2P (rule-based) then
+// nearest Japanese syllable per note, sung through the VCV engine.
+// This is how English lyrics should be sung on Japanese VCV/CVVC
+// banks: onset consonant cluster -> first Japanese consonant,
+// nucleus vowel -> nearest Japanese vowel; codas are carried by the
+// VCV transitions to the next note (existing machinery).
+static QString enToJaSyllable(const QString& rawLyric);
+
+static bool isEnPhonemeToken(const QString& t)
+{
+	static const QSet<QString> kPh = {
+		"AA","AE","AH","AO","AW","AY","EH","ER","EY","IH","IY","OW","OY","UH","UW",
+		"B","CH","D","DH","F","G","HH","JH","K","L","M","N","NG","P","R","S","SH",
+		"T","TH","V","W","Y","Z","ZH"};
+	return kPh.contains(t.toUpper());
+}
+
+static QString enG2PInitial(const QString& wIn)
+{
+	// Minimal exception table for very common function words.
+	static const QMap<QString, QString> exc = {
+		{"the", "DH AH"}, {"then", "DH EH N"}, {"than", "DH AE N"}, {"that", "DH AE T"},
+		{"this", "DH IH S"}, {"there", "DH EH R"}, {"they", "DH EY"}, {"them", "DH EH M"},
+		{"a", "AH"}, {"an", "AE N"}, {"are", "AA R"}, {"was", "W AA Z"}, {"were", "W ER"},
+		{"to", "T UW"}, {"do", "D UW"}, {"of", "AH V"}, {"off", "AO F"}, {"one", "W AH N"},
+		{"once", "W AH N S"}, {"two", "T UW"}, {"you", "Y UW"}, {"your", "Y AO R"},
+		{"yours", "Y AO R Z"}, {"heart", "HH AA R T"}, {"world", "W ER L D"},
+		{"every", "EH V R IY"}, {"everywhere", "EH V R IY W EH R"},
+	};
+	const QString w = wIn.toLower();
+	const auto it = exc.constFind(w);
+	return it != exc.constEnd() ? it.value() : QString();
+}
+
+// Returns ARPAbet tokens (space separated) for an English token.
+static QString enG2P(const QString& raw)
+{
+	QString w = raw.trimmed().toLower();
+	// Strip surrounding punctuation/brackets (hints handled upstream).
+	while (!w.isEmpty() && !w.at(0).isLetter())
+		w.remove(0, 1);
+	while (!w.isEmpty() && !w.at(w.length()-1).isLetter())
+		w.chop(1);
+	if (w.isEmpty())
+		return QString();
+
+	// Already phoneme-spelled input ("hh ah l ow", "/HH AH L OW/")?
+	{
+		const QStringList parts = QString(raw).remove(QLatin1Char('/')).simplified().split(QLatin1Char(' '));
+		bool allPh = parts.size() >= 2;
+		for (const QString& p : parts)
+		{
+			if (!isEnPhonemeToken(p))
+			{
+				allPh = false;
+				break;
+			}
+		}
+		if (allPh)
+		{
+			QStringList up;
+			for (const QString& p : parts)
+				up << p.toUpper();
+			return up.join(QLatin1Char(' '));
+		}
+	}
+
+	if (const QString e = enG2PInitial(w); !e.isEmpty())
+		return e;
+
+	// Silent initial clusters.
+	if (w.startsWith(QStringLiteral("kn")) || w.startsWith(QStringLiteral("gn")))
+		w.remove(0, 1);
+	else if (w.startsWith(QStringLiteral("wr")))
+		w.remove(0, 1);
+
+	// Magic-e: consonant + vowel + consonant + final e -> long vowel.
+	bool magicE = false;
+	{
+		static const QRegularExpression re(QStringLiteral("^[bcdfghjklmnpqrstvwxz][aeiou][bcdfghjklmnpqrstvwxyze]e$"));
+		// simpler explicit check below
+		Q_UNUSED(re);
+		if (w.length() >= 4 && w.endsWith(QLatin1Char('e')))
+		{
+			const QChar v = w.at(w.length() - 3);
+			const QChar c1 = w.at(w.length() - 4);
+			const QChar c2 = w.at(w.length() - 2);
+			const QString cons(QStringLiteral("bcdfghjklmnpqrstvwxz"));
+			if (cons.contains(v) == false && QStringLiteral("aeiou").contains(v)
+					&& cons.contains(c1) && cons.contains(c2))
+			{
+				magicE = true;
+				w.chop(1);
+			}
+		}
+	}
+
+	QStringList out;
+	const int n = w.length();
+	int i = 0;
+	auto at = [&](int k) -> QChar { return (k >= 0 && k < n) ? w.at(k) : QChar(); };
+	auto isVowelCh = [](QChar c) { return QStringLiteral("aeiouy").contains(c); };
+
+	while (i < n)
+	{
+		const QChar c = w.at(i);
+		const QChar c2 = at(i + 1);
+		const QString two = QString(c) + QString(c2);
+
+		// Consonant digraphs
+		if (two == QStringLiteral("ch")) { out << "CH"; i += 2; continue; }
+		if (two == QStringLiteral("sh")) { out << "SH"; i += 2; continue; }
+		if (two == QStringLiteral("th")) { out << "TH"; i += 2; continue; }
+		if (two == QStringLiteral("ph")) { out << "F"; i += 2; continue; }
+		if (two == QStringLiteral("wh")) { out << "W"; i += 2; continue; }
+		if (two == QStringLiteral("ng")) { out << "NG"; i += 2; continue; }
+		if (two == QStringLiteral("ck")) { out << "K"; i += 2; continue; }
+		if (two == QStringLiteral("qu")) { out << "K" << "W"; i += 2; continue; }
+		if (two == QStringLiteral("gh") && c2 == QLatin1Char('h'))
+		{
+			// gh: mostly silent at end of syllable, else G
+			out << "G";
+			i += 2;
+			continue;
+		}
+		if (c == QLatin1Char('x')) { out << "K" << "S"; ++i; continue; }
+
+		// Vowel digraphs
+		if (two == QStringLiteral("ee") || two == QStringLiteral("ea")) { out << "IY"; i += 2; continue; }
+		if (two == QStringLiteral("oo")) { out << "UW"; i += 2; continue; }
+		if (two == QStringLiteral("ou") || two == QStringLiteral("ow")) { out << (i + 2 >= n ? "AW" : "AW"); i += 2; continue; }
+		if (two == QStringLiteral("oi") || two == QStringLiteral("oy")) { out << "OY"; i += 2; continue; }
+		if (two == QStringLiteral("au") || two == QStringLiteral("aw")) { out << "AO"; i += 2; continue; }
+		if (two == QStringLiteral("ai") || two == QStringLiteral("ay")) { out << "AY"; i += 2; continue; }
+		if (two == QStringLiteral("ey")) { out << "EY"; i += 2; continue; }
+		if (two == QStringLiteral("ie")) { out << ((i + 2 >= n) ? "AY" : "IY"); i += 2; continue; }
+		if (two == QStringLiteral("ui")) { out << "UW"; i += 2; continue; }
+		if (two == QStringLiteral("eu")) { out << "Y UW"; i += 2; continue; }
+		if (two == QStringLiteral("oa")) { out << "OW"; i += 2; continue; }
+
+		if (QStringLiteral("aeiou").contains(c))
+		{
+			QString v;
+			const bool longV = magicE && i == 1;
+			switch (c.unicode())
+			{
+			case u'a': v = longV ? "EY" : "AE"; break;
+			case u'e': v = longV ? "IY" : "EH"; break;
+			case u'i': v = longV ? "AY" : "IH"; break;
+			case u'o': v = longV ? "OW" : "AA"; break;
+			default: v = longV ? "UW" : "AH"; break; // u
+			}
+			out << v;
+			++i;
+			continue;
+		}
+		if (c == QLatin1Char('y'))
+		{
+			// consonantal y before a vowel, else vowel i
+			out << (i + 1 < n && QStringLiteral("aeiou").contains(c2) ? "Y" : "IY");
+			++i;
+			continue;
+		}
+		if (c == QLatin1Char('c'))
+		{
+			out << ((c2 == QLatin1Char('e') || c2 == QLatin1Char('i') || c2 == QLatin1Char('y')) ? "S" : "K");
+			++i;
+			continue;
+		}
+		if (c == QLatin1Char('g'))
+		{
+			const bool soft = (c2 == QLatin1Char('e') || c2 == QLatin1Char('i') || c2 == QLatin1Char('y'));
+			out << (soft ? "JH" : "G");
+			++i;
+			continue;
+		}
+		if (c == QLatin1Char('h')) { out << "HH"; ++i; continue; }
+		if (c == QLatin1Char('r')) { out << "R"; ++i; continue; }
+
+		// Plain consonant letter -> ARPAbet
+		QString ph;
+		switch (c.unicode())
+		{
+		case u'b': ph = "B"; break;
+		case u'd': ph = "D"; break;
+		case u'f': ph = "F"; break;
+		case u'j': ph = "JH"; break;
+		case u'k': ph = "K"; break;
+		case u'l': ph = "L"; break;
+		case u'm': ph = "M"; break;
+		case u'n': ph = "N"; break;
+		case u'p': ph = "P"; break;
+		case u'q': ph = "K"; break;
+		case u's': ph = "S"; break;
+		case u't': ph = "T"; break;
+		case u'v': ph = "V"; break;
+		case u'w': ph = "W"; break;
+		case u'z': ph = "Z"; break;
+		default: break;
+		}
+		if (!ph.isEmpty())
+			out << ph;
+		++i;
+	}
+	return out.join(QLatin1Char(' '));
+}
+
+static QString enToJaSyllable(const QString& rawLyric)
+{
+	const QString ph = enG2P(rawLyric);
+	if (ph.isEmpty())
+		return QString();
+
+	static const QMap<QString, QString> kOnset = {
+		{"P", "p"}, {"B", "b"}, {"T", "t"}, {"D", "d"}, {"K", "k"}, {"G", "g"},
+		{"CH", "ch"}, {"JH", "j"}, {"SH", "sh"}, {"ZH", "j"}, {"S", "s"}, {"Z", "z"},
+		{"F", "f"}, {"V", "v"}, {"TH", "s"}, {"DH", "z"}, {"M", "m"}, {"N", "n"},
+		{"NG", "n"}, {"L", "r"}, {"R", "r"}, {"W", "w"}, {"Y", "y"}, {"HH", "h"},
+	};
+	static const QMap<QString, QString> kVowel = {
+		{"IY", "i"}, {"IH", "i"}, {"EY", "e"}, {"EH", "e"}, {"AE", "a"}, {"AA", "a"},
+		{"AH", "a"}, {"AO", "o"}, {"OW", "o"}, {"UW", "u"}, {"UH", "u"},
+		{"ER", "a"}, {"AY", "a"}, {"AW", "a"}, {"OY", "o"},
+	};
+	static const QSet<QString> kVowels = {
+		"AA","AE","AH","AO","AW","AY","EH","ER","EY","IH","IY","OW","OY","UH","UW"};
+
+	const QStringList toks = ph.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+	QString onset;
+	QString vowel = QStringLiteral("a");
+	for (const QString& t : toks)
+	{
+		if (kVowels.contains(t))
+		{
+			vowel = kVowel.value(t, QStringLiteral("a"));
+			break;
+		}
+		if (onset.isEmpty())
+		{
+			onset = kOnset.value(t);
+		}
+	}
+	if (onset.isEmpty())
+		return vowel;
+	// Romaji assembly with Japanese orthography rules the VCV
+	// builder understands (si->shi etc. handled by its tests).
+	if (onset == "sh" && vowel == "i")
+		return QStringLiteral("shi");
+	if (onset == "ch" && vowel == "i")
+		return QStringLiteral("chi");
+	if (onset == "j" && vowel == "i")
+		return QStringLiteral("ji");
+	if (onset == "f" && vowel == "u")
+		return QStringLiteral("fu");
+	if (onset == "s" && vowel == "i")
+		return QStringLiteral("shi");
+	if (onset == "t" && vowel == "i")
+		return QStringLiteral("chi");
+	if (onset == "ts" && vowel == "u")
+		return QStringLiteral("tsu");
+	// Archaic/absent kana syllables: w/y rows only have a/u/o (ya/yu/yo).
+	if ((onset == "w" || onset == "y") && (vowel == "e" || vowel == "i" || vowel == "u"))
+		return vowel;
+	return onset + vowel;
+}
+
 int UtauInstrument::effectivePhonemizerFor(const QString& lyric) const
+
 {
 	const int strategy = phonemizerStrategyForCode(m_phonemizer);
+	if (strategy == 6)
+		return isJapaneseLyricHybrid(lyric) ? 0 : 6;
 	if (strategy != 4)
 		return strategy;
 	return isJapaneseLyricHybrid(lyric) ? 0 : 2;
@@ -2584,10 +2854,35 @@ void UtauInstrument::refreshSnapshot()
 			adjPrevLyric = adjustNeighbour(prevLyric, true);
 			adjNextLyric = adjustNeighbour(nextLyric, false);
 		}
-		const bool found = selectEntryFor(m_bank, sn.lyric, lookupPitch, adjPrevLyric,
-				adjNextLyric, posTick, prevEndTick, effPhon, wantedColor,
+		QString effLyric = sn.lyric;
+		int selPhon = effPhon;
+		if (effPhon == 6)
+		{
+			selPhon = 0; // converted syllable sung with VCV engine
+			const QString conv = enToJaSyllable(sn.lyric);
+			if (!conv.isEmpty())
+			{
+				effLyric = conv;
+				if (!adjPrevLyric.isEmpty() && !isJapaneseLyricHybrid(adjPrevLyric))
+				{
+					if (const QString pc = enToJaSyllable(adjPrevLyric); !pc.isEmpty())
+					{
+						adjPrevLyric = pc;
+					}
+				}
+				if (!adjNextLyric.isEmpty() && !isJapaneseLyricHybrid(adjNextLyric))
+				{
+					if (const QString nc = enToJaSyllable(adjNextLyric); !nc.isEmpty())
+					{
+						adjNextLyric = nc;
+					}
+				}
+			}
+		}
+		const bool found = selectEntryFor(m_bank, effLyric, lookupPitch, adjPrevLyric,
+				adjNextLyric, posTick, prevEndTick, selPhon, wantedColor,
 				sn.alternate, sn.ovrAlias[0], entry, matchedTest);
-		phone.transition = found && (matchedTest != sn.lyric);
+		phone.transition = found && (matchedTest != effLyric);
 		phone.effPhon = effPhon;
 		phone.valid = found;
 		phone.vol = sn.exprVol >= 0 ? sn.exprVol : 100.0f;
@@ -2596,7 +2891,7 @@ void UtauInstrument::refreshSnapshot()
 		phone.atkDelta = sn.ovrAttackDelta[0];
 		phone.relDelta = sn.ovrReleaseDelta[0];
 		phone.crossfade = !m_bank.presampNotCrossfade(
-				decomposeLyric(m_bank, stripHintLocal(sn.lyric, nullptr)).consonant);
+				decomposeLyric(m_bank, stripHintLocal(effLyric, nullptr)).consonant);
 		if (found)
 		{
 			phone.entry = entry;
@@ -4506,7 +4801,7 @@ void UtauInstrument::previewVoicebankNote(int midiKey, const QString& lyric,
 {
 	if (!m_bank.isLoaded() || !isTrackAudible())
 		return;
-	const QString effLyric = lyric.isEmpty() ? m_defaultLyric : lyric;
+	QString effLyric = lyric.isEmpty() ? m_defaultLyric : lyric;
 	const QString effColor = voiceColor.isEmpty() ? m_defaultColor : voiceColor;
 	const int vel127 = std::clamp(velocity, 1, 127);
 	const int vel100 = std::clamp(vel127 * 100 / 127, 1, 100);
@@ -4522,7 +4817,16 @@ void UtauInstrument::previewVoicebankNote(int midiKey, const QString& lyric,
 
 	UtauOtoEntry entry;
 	QString matched;
-	const int effPhon = effectivePhonemizerFor(effLyric);
+	int effPhon = effectivePhonemizerFor(effLyric);
+	if (effPhon == 6)
+	{
+		const QString conv = enToJaSyllable(effLyric);
+		if (!conv.isEmpty())
+		{
+			effLyric = conv;
+		}
+		effPhon = 0;
+	}
 	// OU tone-shift semantics: oto lookup at tone+shift (source slice
 	// changes), sung at the written tone (phone.tone = midiKey).
 	const int lookupPitch = midiKey + toneShift;
