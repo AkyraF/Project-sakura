@@ -1,11 +1,11 @@
 # Utams Sakura
 
 **Utams Sakura** is a fork of [LMMS](https://lmms.io) 1.3.0-alpha.2 (GPLv2+)
-with native singing-synthesis and chip-music instruments built in. It is not
-stock LMMS: alongside the full LMMS workflow it ships a native UTAU engine,
-a native VOCALOID4-library player, and a Sega Genesis chip instrument —
-no external wrappers, no extracted audio, installed voicebanks are read
-in place.
+with native singing-synthesis instruments built in. It is not stock LMMS:
+alongside the full LMMS workflow it ships a native UTAU engine and a native
+VOCALOID4-library player — no external wrappers, no extracted audio,
+installed voicebanks are read in place. It is tuned for a stable,
+low-CPU experience on a normal PC (see Performance below).
 
 ## Instruments
 
@@ -33,27 +33,22 @@ in place.
 - Same piano-roll phoneme/pitch workflows as the UTAU side, kept strictly
   separate from UTAU phonemizers
 
-### Sega Genesis Chip
-- Yamaha YM2612 FM (6 channels × 4 operators, 8 algorithms, feedback,
-  LFO AMS/PMS, key-scaled integer envelopes, discrete-DAC ladder masking)
-  plus SN76489 PSG (3 square + noise, 16-bit LFSR)
-- **CHIP** mode: console limits (6 FM + 4 PSG voices, quantized DAC/
-  envelopes/tables, 2 dB volume steps)
-- **SUPERNOVA** mode: uncapped — 24 FM + 16 PSG voices, 4× oversampled
-  full-precision rendering, no quantization
-- 180+ presets including real patch data extracted from Sonic 1 disassembly
-  and a synthesized GM set
-
 ### VST hosting
 - Native in-process VST3 hosting (instruments and effects) via the
   Steinberg VST3 SDK — no wrapper processes
 - VST2 hosting via Vestige
 
 ## Performance / UI
+- Stable, low CPU use: the startup core-pinning bug (a MIDI device keeping
+  one CPU core at ~100% for the whole session) is fixed — devices are now
+  opened lazily, audio waits sleep instead of busy-spinning, and idle /
+  playback CPU stays at a few percent
 - GPU-backed editors (ANGLE), vsync-phased frame pacing, sub-tick
   continuous scrolling
-- Parallel plugin discovery + VST3 scan cache, shared multicore render
-  pool, bounded caches — tuned to run comfortably on a normal laptop PC
+- Parallel plugin discovery + VST3 scan cache, shared multicore but
+  bounded render pool (threads capped, below-normal priority), bounded
+  caches — tuned to run comfortably on a normal laptop PC without
+  monopolizing the machine
 
 ## Building
 
@@ -71,6 +66,9 @@ launch_fork.bat       :: run dist\UtamsSakura.exe
 zip `Utams-Sakura-1.0-win64.zip` is built from `dist\` (config excluded).
 
 ## Notes
+- A Sega Genesis chip instrument is included in the source and builds as
+  work in progress; it is **not** yet a finished, stable feature and is not
+  part of the advertised feature set above.
 - No voicebank audio is included. Point the instrument at your installed
   banks (UTAU singers dir; `C:/Program Files (x86)/VoiceDB` for VOCALOID4).
 - VOCALOID4 support is a clean-room loader for the community-documented
