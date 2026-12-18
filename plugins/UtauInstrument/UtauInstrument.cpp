@@ -1128,10 +1128,10 @@ static const PhonemizerDef kPhonemizerRegistry[] = {
 	{35, "English Arpasing Phonemizer", "EN ARPA", "", "EN", "ArpasingPhonemizer", 2}, // ArpasingPhonemizer
 	{36, "Arpasing+ Phonemizer", "EN ARPA+", "Cadlaxa", "EN", "ArpasingPlusPhonemizer", 2}, // ArpasingPlusPhonemizer
 	{37, "English C+V Phonemizer", "EN C+V", "Cadlaxa", "EN", "EnglishCpVPhonemizer", 3}, // EnglishCpVPhonemizer
-	{38, "English to Japanese Phonemizer", "EN to JA", "TUBS", "EN", "ENtoJAPhonemizer", 6}, // ENtoJAPhonemizer (EN G2P -> JA syllable -> VCV)
-	{39, "English VCCV Phonemizer", "EN VCCV", "cubialpha & Mim", "EN", "EnglishVCCVPhonemizer", 2}, // EnglishVCCVPhonemizer
+	{38, "English to Japanese Phonemizer", "EN to JA", "TUBS", "EN", "ENtoJAPhonemizer", 6}, // ENtoJAPhonemizer (EN G2P -> JA syllable -> VCV); for JP VCV banks
+	{39, "English VCCV Phonemizer", "EN VCCV", "cubialpha & Mim", "EN", "EnglishVCCVPhonemizer", 8}, // EnglishVCCVPhonemizer (proper VCCV, strategy 8)
 	{40, "English X-SAMPA phonemizer", "EN X-SAMPA", "Lotte V", "EN", "EnXSampaPhonemizer", 3}, // EnXSampaPhonemizer
-	{4, "English–Japanese Hybrid (Akyra)", "EN-JA Hybrid VCV+VCCV", "Akyra", "EN,JA", "JP+EN VCV+VCCVphenomizer", 4}, // JP+EN VCV+VCCVphenomizer
+	{4, "English–Japanese Hybrid (Akyra)", "EN-JA Hybrid VCV+VCCV", "Akyra", "EN,JA", "EnJaHybridPhonemizer", 7}, // UtauV EnJaHybridPhonemizer: JA -> VCV, EN -> EnglishVCCV
 	{41, "Enunu Phonemizer", "ENUNU", "", "", "EnunuPhonemizer", 3}, // EnunuPhonemizer
 	{42, "Enunu English Phonemizer", "ENUNU EN", "O3", "EN", "EnunuEnglishPhonemizer", 3}, // EnunuEnglishPhonemizer
 	{43, "Enunu Korean Phonemizer", "ENUNU KO", "EX3", "KO", "EnunuKoreanPhonemizer", 3}, // EnunuKoreanPhonemizer
@@ -1569,12 +1569,691 @@ static QString enToJaSyllable(const QString& rawLyric)
 	return onset + vowel;
 }
 
+// --- Proper English VCCV (strategies 7/8) ---------------------------------
+// Faithful port of UtauV/OpenUtau EnglishVCCVPhonemizer.ProcessSyllable /
+// ProcessEnding (decompiled from the user's UtauV2 install), driven by the
+// snapshot builder: JA lyrics go to VCV, EN lyrics go here (hybrid code 4),
+// pure EN VCCV is code 39. G2P front-end is our rule-based enG2P (the
+// original ships an ONNX ArpabetG2p pack, not portable); symbols are then
+// mapped ARPAbet -> VCCV symbols exactly like dictionaryReplacements.
+
+struct VccvSyllable
+{
+	QString prevV;
+	QStringList cc;
+	QString v;
+	int tone = 60;
+	int vowelTone = 60;
+	int prevWordConsonantsCount = 0;
+};
+
+static bool vccvIsVowelSymbol(const QString& s)
+{
+	static const QSet<QString> kV = {"a","@","u","0","8","I","e","3","A","i","E","O","Q","6","o","1ng","9","&","x","1","Y","L","W","8n","Ang","9l"};
+	return kV.contains(s);
+}
+
+static QStringList enVccvSymbols(const QString& rawLyric)
+{
+	const QString ph = enG2P(rawLyric);
+	QStringList out;
+	if (ph.isEmpty())
+		return out;
+	static const QMap<QString, QString> kRepl = {
+		{"ax","x"},{"aa","a"},{"ae","@"},{"ah","u"},{"ao","9"},{"aw","8"},{"ay","I"},
+		{"eh","e"},{"er","3"},{"ey","A"},{"hh","h"},{"hhy","hh"},{"ih","i"},{"iy","E"},
+		{"jh","j"},{"ow","O"},{"oy","Q"},{"uh","6"},{"uw","o"},{"dx","dd"}};
+	for (const QString& t : ph.split(QLatin1Char(' '), Qt::SkipEmptyParts))
+	{
+		const QString low = t.toLower();
+		const auto it = kRepl.constFind(low);
+		out << (it != kRepl.constEnd() ? it.value() : low);
+	}
+	return out;
+}
+
+namespace vccvdetail {
+
+struct Ctx
+{
+	std::function<bool(const QString&, int)> hasOto;
+	bool isYamlFallbacks = false;
+};
+
+inline const QMap<QString, QString>& vcExceptions()
+{
+	static const QMap<QString, QString> m = {
+		{"i ng","1 ng"},{"ing","1ng"},{"0 r","0r-"},{"9r","0r"},{"9r-","0r-"},
+		{"er-","Ar-"},{"er","Ar"},{"@m","&m"},{"@n","&n"},{"@m-","&m-"},{"@n-","&n-"},
+		{"@ ng","Ang-"},{"@ng","Ang"},{"ang","9ng"},{"a ng","9ng-"},{"al","9l"},
+		{"al-","9l-"},{"0 l","0l-"},{"Ol","0l"},{"ir","Er"},{"ir-","Er-"},{"6 r","or-"}};
+	return m;
+}
+inline const QMap<QString, QString>& vvExceptions()
+{
+	static const QMap<QString, QString> m = {
+		{"o","w"},{"O","w"},{"8","w"},{"W","w"},{"A","y"},{"I","y"},{"Y","y"},
+		{"E","y"},{"Q","y"},{"i","y"},{"3","r"}};
+	return m;
+}
+inline const QMap<QString, QString>& ccFallbackMap()
+{
+	static const QMap<QString, QString> m = {
+		{"z","s"},{"g","k"},{"zh","sh"},{"j","ch"},{"b","p"},{"v","f"},{"d","t"},{"dh","th"}};
+	return m;
+}
+inline const QMap<QString, QString>& vcVowelsMap()
+{
+	static const QMap<QString, QString> m = {{"Ang","ng"},{"8n","n"},{"9l","l"}};
+	return m;
+}
+inline const QMap<QString, QString>& vcccExceptionsMap()
+{
+	static const QMap<QString, QString> m = {
+		{"spr","sp"},{"spl","sp"},{"skr","sk"},{"str","st"},{"skw","sk"},{"sky","sk"},{"spy","sp"},{"skt","sk"}};
+	return m;
+}
+inline const QMap<QString, QString>& yamlFallbacksMap()
+{
+	static const QMap<QString, QString> m = {{"h","hh"}};
+	return m;
+}
+inline bool inList(const QStringList& l, const QString& s) { return l.contains(s); }
+inline QString lastOf(const QStringList& l) { return l.isEmpty() ? QString() : l.last(); }
+inline QString atOr(const QStringList& l, int i) { return (i >= 0 && i < l.size()) ? l.at(i) : QString(); }
+
+inline QString checkVcExceptions(const QString& vc)
+{
+	const auto& m = vcExceptions();
+	const auto it = m.constFind(vc);
+	return it != m.constEnd() ? it.value() : vc;
+}
+
+inline QString validateAlias(Ctx& ctx, QString alias)
+{
+	if (ctx.isYamlFallbacks)
+	{
+		QList<QPair<QString, QString>> items;
+		for (auto it = yamlFallbacksMap().constBegin(); it != yamlFallbacksMap().constEnd(); ++it)
+			items.append({it.key(), it.value()});
+		std::sort(items.begin(), items.end(), [](const auto& a, const auto& b){ return a.first.length() > b.first.length(); });
+		for (const auto& kv : items)
+			alias = alias.replace(kv.first, kv.second);
+	}
+	alias = alias.replace(QStringLiteral("6r"), QStringLiteral("3"));
+	return alias;
+}
+
+inline QStringList processSyllable(Ctx& ctx, VccvSyllable syllable)
+{
+	static const QStringList ccNoParsing = {"sk","sm","sn","sp","st","hy"};
+	static const QStringList stopCs = {"b","d","g","k","p","t"};
+	static const QStringList ucvCs = {"r","l","w","y","f"};
+	static const QStringList starlightccs = {"rl","ll","nn","mm","rf","mf","lf"};
+	static const QStringList cccExceptions = {"spr","spl","skr","str","skw","sky","spy","skt"};
+	const auto& vcVowels = vcVowelsMap();
+	const auto& vvExc = vvExceptions();
+
+	if (syllable.prevV == QStringLiteral("-") || syllable.prevV == QStringLiteral("R"))
+		syllable.prevV = QString();
+	const QString prevV_ = syllable.prevV;
+	const QStringList ccList = syllable.cc;
+	const QString v_ = syllable.v;
+	const QStringList currentWordCc = ccList.mid(syllable.prevWordConsonantsCount);
+	const QStringList previousWordCc = ccList.mid(0, syllable.prevWordConsonantsCount);
+	const int pwcc = syllable.prevWordConsonantsCount;
+	const auto hasOto = [&](const QString& a, int tone) { return ctx.hasOto(a, tone); };
+
+	for (auto it = yamlFallbacksMap().constBegin(); it != yamlFallbacksMap().constEnd(); ++it)
+	{
+		if (!hasOto(it.key(), syllable.tone))
+		{
+			ctx.isYamlFallbacks = true;
+			break;
+		}
+	}
+
+	QString mainAlias;
+	bool hasMain = false;
+	QStringList out;
+	const bool isStartingV = prevV_.isEmpty() && ccList.isEmpty();
+	const bool isVV = !prevV_.isEmpty() && ccList.isEmpty();
+	const bool isStartingCV1 = prevV_.isEmpty() && ccList.size() == 1;
+	const bool isStartingCVm = prevV_.isEmpty() && ccList.size() > 1;
+	const bool isVCV1 = !prevV_.isEmpty() && ccList.size() == 1;
+	const bool isVCVm = !prevV_.isEmpty() && ccList.size() > 1;
+
+	if (isStartingV)
+	{
+		mainAlias = QStringLiteral("-") + v_;
+		hasMain = true;
+	}
+	else if (isVV)
+	{
+		mainAlias = prevV_ + v_;
+		hasMain = true;
+		if (!hasOto(mainAlias, syllable.vowelTone))
+		{
+			mainAlias = prevV_ + QLatin1Char(' ') + v_;
+			if (vvExc.contains(prevV_) && prevV_ != v_)
+			{
+				QString t5 = prevV_ + QLatin1Char(' ') + vvExc.value(prevV_);
+				if (!hasOto(t5, syllable.vowelTone))
+					t5 = prevV_ + vvExc.value(prevV_);
+				out.append(t5);
+				mainAlias = vvExc.value(prevV_) + v_;
+			}
+			if (vcVowels.contains(prevV_) && !hasOto(mainAlias, syllable.vowelTone))
+			{
+				out.append(prevV_);
+				mainAlias = QLatin1Char('_') + v_;
+			}
+			if (!hasOto(mainAlias, syllable.vowelTone))
+				mainAlias = v_;
+		}
+	}
+	else if (isStartingCV1)
+	{
+		mainAlias = QStringLiteral("-") + ccList.at(0) + v_;
+		hasMain = true;
+		if (!hasOto(mainAlias, syllable.tone))
+			mainAlias = (ccList.at(0) == QStringLiteral("h") && v_ == QStringLiteral("E"))
+					? QStringLiteral("-hhE") : ccList.at(0) + v_;
+	}
+	else if (isStartingCVm)
+	{
+		mainAlias = QLatin1Char('_') + lastOf(ccList) + v_;
+		hasMain = true;
+		if (!hasOto(mainAlias, syllable.tone))
+			mainAlias = lastOf(ccList) + v_;
+		QString text6;
+		if (ccList.size() == 2)
+		{
+			text6 = QStringLiteral("-") + ccList.at(0) + ccList.at(1) + v_;
+			if (hasOto(text6, syllable.tone))
+				mainAlias = text6;
+			else if (ccList.at(0) == QStringLiteral("h"))
+			{
+				text6 = QStringLiteral("-hh") + ccList.at(1) + v_;
+				if (hasOto(text6, syllable.tone))
+					mainAlias = text6;
+			}
+		}
+		if (ccList.size() == 3)
+		{
+			text6 = QStringLiteral("-") + ccList.at(0) + ccList.at(1) + ccList.at(2);
+			if (hasOto(text6, syllable.tone))
+				out.append(text6);
+			else if (ccList.at(0) == QStringLiteral("h"))
+			{
+				text6 = QStringLiteral("-hh") + ccList.at(1) + v_;
+				if (hasOto(text6, syllable.tone))
+					mainAlias = text6;
+			}
+		}
+		if (!hasOto(text6, syllable.tone))
+		{
+			for (int i = 0; i < ccList.size() - 1; ++i)
+			{
+				QString text7 = ccList.at(i) + ccList.at(i + 1);
+				if (i == 0 && hasOto(QStringLiteral("-") + ccList.at(i) + ccList.at(i + 1), syllable.tone))
+					text7 = QStringLiteral("-") + ccList.at(i) + ccList.at(i + 1);
+				if (hasOto(text7, syllable.tone))
+					out.append(text7);
+			}
+		}
+	}
+	else
+	{
+		QString text8 = prevV_ + atOr(ccList, 0) + QLatin1Char('-');
+		QString text9;
+		if (isVCV1)
+		{
+			mainAlias = lastOf(ccList) + v_;
+			hasMain = true;
+			QString alias = prevV_ + QLatin1Char(' ') + lastOf(ccList);
+			alias = !hasOto(alias, syllable.vowelTone)
+					? prevV_ + lastOf(ccList) : prevV_ + QLatin1Char(' ') + lastOf(ccList);
+			if (!hasOto(mainAlias, syllable.vowelTone))
+			{
+				if (lastOf(ccList) == QStringLiteral("ng"))
+					mainAlias = QLatin1Char('_') + v_;
+				if (ccList.at(0) == QStringLiteral("h") && v_ == QStringLiteral("E"))
+					mainAlias = QStringLiteral("hhE");
+			}
+			if (pwcc == 1 && currentWordCc.isEmpty() && !previousWordCc.isEmpty() &&
+					(lastOf(previousWordCc) == QStringLiteral("r") || lastOf(previousWordCc) == QStringLiteral("l")))
+			{
+				if (hasOto(prevV_ + lastOf(previousWordCc) + QLatin1Char('-'), syllable.vowelTone) &&
+						hasOto(lastOf(previousWordCc) + QLatin1Char(' ') + v_, syllable.vowelTone))
+				{
+					mainAlias = lastOf(previousWordCc) + QLatin1Char(' ') + v_;
+					alias = prevV_ + lastOf(previousWordCc) + QLatin1Char('-');
+				}
+				else
+					alias = prevV_ + lastOf(previousWordCc) + QLatin1Char('-');
+			}
+			if (!hasOto(alias, syllable.vowelTone))
+			{
+				if (vcVowels.contains(prevV_))
+					alias = prevV_ + QLatin1Char('-');
+				text9 = vcVowels.value(prevV_) + QLatin1Char(' ') + ccList.at(0);
+			}
+			alias = checkVcExceptions(alias);
+			out.append(alias);
+			if (!text9.isEmpty())
+				out.append(text9);
+		}
+		else if (isVCVm)
+		{
+			const bool flag = prevV_ == QStringLiteral("i") && ccList.at(0) == QStringLiteral("ng");
+			const bool flag2 = prevV_ == QStringLiteral("1") && ccList.at(0) == QStringLiteral("ng");
+			const bool flag3 = prevV_ == QStringLiteral("1") && ccList.at(0) == QStringLiteral("n");
+			mainAlias = lastOf(ccList) + v_;
+			hasMain = true;
+			if (ccList.size() == 2)
+			{
+				const QString text10 = ccList.at(0) + ccList.at(1);
+				bool flag4 = false;
+				if (ccList.size() - pwcc > 1 && inList(ccNoParsing, text10))
+					flag4 = true;
+				if (flag4)
+				{
+					mainAlias = text10 + v_;
+					if (text10 == QStringLiteral("hy"))
+						mainAlias = QStringLiteral("hhy") + v_;
+					if (!hasOto(mainAlias, syllable.vowelTone))
+						mainAlias = QLatin1Char('_') + v_;
+					QString item2 = prevV_ + QLatin1Char(' ') + text10;
+					if (text10 == QStringLiteral("hy"))
+						item2 = prevV_ + QStringLiteral(" hh");
+					out.append(item2);
+				}
+				QString text11 = prevV_ + ccList.at(0) + QLatin1Char(' ') + ccList.at(1);
+				if (flag || flag2 || flag3)
+				{
+					text11 = QStringLiteral("1ng ") + ccList.at(1);
+					if (ccList.at(1) == QStringLiteral("k") && pwcc != 1)
+						text11 = QStringLiteral("1nk-");
+				}
+				if (hasOto(text11, syllable.vowelTone))
+					out.append(text11);
+				if (out.isEmpty())
+				{
+					text9 = ccList.at(0) + ccList.at(1);
+					if (hasOto(text9, syllable.vowelTone) && pwcc != 1 &&
+							inList(ucvCs, ccList.at(1)) && !inList(starlightccs, ccList.at(0) + ccList.at(1)))
+					{
+						text8 = prevV_ + QLatin1Char(' ') + ccList.at(0);
+						mainAlias = QLatin1Char('_') + lastOf(ccList) + v_;
+						if (pwcc == ccList.size())
+						{
+							text8 = prevV_ + ccList.at(0) + QLatin1Char('-');
+							if (inList(stopCs, lastOf(ccList)))
+								mainAlias = QStringLiteral("-") + v_;
+						}
+						if (ccList.at(0) == QStringLiteral("s") && ccList.at(1) == QStringLiteral("p"))
+							text8 = prevV_ + QStringLiteral(" sp");
+						out.append(text8);
+						out.append(text9);
+					}
+					else
+					{
+						text9 = ccList.at(0) + QLatin1Char(' ') + ccList.at(1);
+						if (!hasOto(text9, syllable.vowelTone) && ccFallbackMap().contains(ccList.at(1)))
+							text9 = ccList.at(0) + QLatin1Char(' ') + ccFallbackMap().value(ccList.at(1));
+						if (hasOto(text9, syllable.vowelTone))
+						{
+							if (!hasOto(text8, syllable.vowelTone))
+								text8 = checkVcExceptions(text8);
+							if (!hasOto(text8, syllable.vowelTone))
+								text8 = prevV_ + QLatin1Char(' ') + ccList.at(0);
+							if (ccList.at(0) == QStringLiteral("s") && ccList.at(1) == QStringLiteral("p"))
+								text8 = prevV_ + QStringLiteral(" sp");
+							out.append(text8);
+							out.append(text9);
+						}
+						else
+						{
+							text8 = !(ccList.at(0) == QStringLiteral("s") && ccList.at(1) == QStringLiteral("p"))
+									? prevV_ + ccList.at(0) : prevV_ + QStringLiteral(" sp");
+							if (!hasOto(text8, syllable.vowelTone) && vcVowels.contains(prevV_))
+							{
+								text8 = prevV_ + QLatin1Char('-');
+								text9 = vcVowels.value(prevV_) + ccList.at(0);
+								if (!hasOto(text9, syllable.vowelTone) && text9.contains(QStringLiteral("ng")) &&
+										ccList.at(0) == QStringLiteral("k"))
+									text9 = QStringLiteral("nk");
+							}
+							out.append(text8);
+							if (!text9.isEmpty() && hasOto(text9, syllable.vowelTone))
+								out.append(text9);
+						}
+					}
+				}
+			}
+			if (ccList.size() > 2 && out.isEmpty())
+			{
+				QString text12 = prevV_ + ccList.at(0) + ccList.at(1) + QLatin1Char(' ') + ccList.at(2);
+				int num3 = 2;
+				bool flag5 = false;
+				if (flag || flag2 || flag3)
+				{
+					text12 = QStringLiteral("1ng ") + ccList.at(1);
+					flag5 = true;
+					num3 = 1;
+					if (pwcc == 2)
+						text12 = QStringLiteral("1ng") + ccList.at(1);
+					if (ccList.at(1) == QStringLiteral("k") && pwcc >= 2)
+					{
+						text12 = QStringLiteral("1nk");
+						num3 = 2;
+						if (ccList.at(2) == QStringLiteral("s") && pwcc == 3)
+						{
+							text12 = QStringLiteral("1nks");
+							num3 = 3;
+						}
+					}
+				}
+				QString text13 = ccList.at(ccList.size() - 3) + ccList.at(ccList.size() - 2) + ccList.at(ccList.size() - 1);
+				bool flag6 = false;
+				int num4 = ccList.size() - 1;
+				if (inList(cccExceptions, text13) && ccList.size() - 3 >= pwcc)
+				{
+					QString text14 = prevV_ + ccList.at(0) + QLatin1Char('-');
+					if (vcVowels.contains(prevV_))
+						text14 = prevV_ + QLatin1Char('-');
+					if (ccList.size() == 3)
+					{
+						const QString text15 = vcccExceptionsMap().value(text13);
+						text14 = prevV_ + QLatin1Char(' ') + text15;
+					}
+					if (ccList.size() == 4)
+						text14 = prevV_ + ccList.at(0);
+					if (text14 == QStringLiteral("ing"))
+						text14 = QStringLiteral("1ng");
+					out.append(text14);
+					num3 = 0;
+					num4 -= 2;
+				}
+				else
+				{
+					text13 = ccList.at(ccList.size() - 2) + ccList.at(ccList.size() - 1);
+					const QString text16 = ccList.at(0) + ccList.at(1);
+					if (ccList.size() - pwcc > 1 && inList(ccNoParsing, text13))
+						flag6 = true;
+					if (flag6)
+					{
+						mainAlias = ccList.at(ccList.size() - 2) + ccList.at(ccList.size() - 1) + v_;
+						if (text13 == QStringLiteral("hy"))
+							mainAlias = QStringLiteral("hhy") + v_;
+						text12 = QStringLiteral("1ng ") + ccList.at(1) + ccList.at(2);
+						if (text13 == QStringLiteral("hy"))
+							text12 = QStringLiteral("1ng hhy");
+						if (flag5 && hasOto(text12, syllable.vowelTone))
+						{
+							text12 = QStringLiteral("1ng ") + ccList.at(1) + ccList.at(2);
+							if (text13 == QStringLiteral("hy"))
+								text12 = QStringLiteral("1ng hhy");
+							out.append(text12);
+							num3 = 2;
+						}
+						else
+						{
+							text12 = prevV_ + ccList.at(0) + QLatin1Char('-');
+							if (text12 == QStringLiteral("ing-"))
+								text12 = QStringLiteral("1ng-");
+							out.append(text12);
+							if (hasOto(ccList.at(0) + QLatin1Char(' ') + ccList.at(1) + ccList.at(2), syllable.vowelTone))
+							{
+								out.append(ccList.at(0) + QLatin1Char(' ') + ccList.at(1) + ccList.at(2));
+								num3 = 2;
+							}
+							else
+							{
+								mainAlias = QStringLiteral("-") + ccList.at(ccList.size() - 2) + ccList.at(ccList.size() - 1) + v_;
+								if (text13 == QStringLiteral("hy"))
+									mainAlias = QStringLiteral("-hhy") + v_;
+								num3 = 0;
+							}
+						}
+					}
+					if (out.isEmpty())
+					{
+						if (hasOto(text12, syllable.vowelTone))
+							out.append(text12);
+						else
+							num3 = 0;
+						if (out.isEmpty())
+						{
+							text8 = prevV_ + ccList.at(0) + QLatin1Char('-');
+							if (ccList.size() - pwcc - 1 > 0 && !flag6 &&
+									!hasOto(ccList.at(0) + QLatin1Char(' ') + ccList.at(1), syllable.vowelTone))
+								text8 = prevV_ + ccList.at(0);
+							if (!hasOto(text8, syllable.vowelTone))
+							{
+								text8 = checkVcExceptions(prevV_ + ccList.at(0)) + QLatin1Char('-');
+								if (!hasOto(text8, syllable.vowelTone))
+									text8 = prevV_ + QLatin1Char(' ') + ccList.at(0);
+								if (vcVowels.contains(prevV_))
+									text8 = prevV_ + QLatin1Char('-');
+							}
+							if (pwcc == 1 && inList(stopCs, ccList.at(0)) &&
+									!hasOto(ccList.at(0) + QLatin1Char(' ') + ccList.at(1), syllable.vowelTone) &&
+									!vcVowels.contains(prevV_))
+							{
+								text8 = prevV_ + ccList.at(0);
+								if (vcVowels.contains(prevV_))
+									text8 = prevV_ + QLatin1Char('-');
+							}
+							if (text16 == QStringLiteral("sp"))
+								text8 = prevV_ + QStringLiteral(" sp");
+							out.append(text8);
+						}
+					}
+				}
+				for (int l = num3; l < num4; ++l)
+				{
+					text9 = ccList.at(l) + ccList.at(l + 1) + QLatin1Char('-');
+					if (vcVowels.contains(prevV_) && out.size() == 1)
+					{
+						QString text17 = vcVowels.value(prevV_) + ccList.at(l) + QLatin1Char('-');
+						if (l == pwcc - 1 && !hasOto(ccList.at(l) + QLatin1Char(' ') + ccList.at(l + 1), syllable.vowelTone))
+							text17 = vcVowels.value(prevV_) + ccList.at(l);
+						text17 = text17.replace(QStringLiteral("ngk"), QStringLiteral("nk"));
+						out.append(text17);
+					}
+					if (flag6 && l == ccList.size() - 3)
+					{
+						text9 = ccList.at(l) + QLatin1Char(' ') + ccList.at(l + 1) + ccList.at(l + 2);
+						if (vcVowels.contains(prevV_))
+							text9 = vcVowels.value(prevV_) + QLatin1Char(' ') + ccList.at(l) + ccList.at(l + 1);
+					}
+					if (l == pwcc - 1)
+					{
+						text9 = ccList.at(l) + QLatin1Char(' ') + ccList.at(l + 1);
+						if (vcVowels.contains(prevV_) && l > 0 && !out.contains(ccList.at(l - 1) + ccList.at(l)))
+							text9 = ccList.at(l - 1) + ccList.at(l);
+					}
+					if (l == pwcc - 2)
+					{
+						text9 = ccList.at(l) + ccList.at(l + 1);
+						if (vcVowels.contains(prevV_) && out.size() < l + 1)
+							text9 = vcVowels.value(prevV_) + ccList.at(l);
+						if (hasOto(ccList.at(l + 1) + QLatin1Char(' ') + ccList.at(l + 2), syllable.vowelTone))
+							text9 = ccList.at(l) + ccList.at(l + 1) + QLatin1Char('-');
+						if (!hasOto(text9, syllable.vowelTone))
+						{
+							text9 = ccList.at(l) + ccList.at(l + 1) + QLatin1Char('-');
+							if (vcVowels.contains(prevV_))
+								text9 = vcVowels.value(prevV_) + ccList.at(l) + QLatin1Char('-');
+							if (!hasOto(text9, syllable.vowelTone))
+								text9 = ccList.at(l) + QLatin1Char(' ') + ccList.at(l + 1);
+						}
+					}
+					if (!hasOto(text9, syllable.vowelTone) && l != pwcc - 1)
+					{
+						text9 = ccList.at(l) + ccList.at(l + 1);
+						if (hasOto(ccList.at(l) + QLatin1Char(' ') + ccList.at(l + 1), syllable.vowelTone))
+							text9 = ccList.at(l) + QLatin1Char(' ') + ccList.at(l + 1);
+					}
+					if (flag6 && l == ccList.size() - 2)
+						text9.clear();
+					text9 = text9.replace(QStringLiteral("ngk"), QStringLiteral("nk"));
+					if (!text9.isEmpty() && hasOto(text9, syllable.vowelTone))
+						out.append(text9);
+				}
+				if (ccList.size() - pwcc - 1 > 0 && !flag6)
+					mainAlias = QLatin1Char('_') + lastOf(ccList) + v_;
+				if (inList(cccExceptions, text13))
+					out.append(text13);
+			}
+		}
+	}
+	if (hasMain && !hasOto(mainAlias, syllable.vowelTone))
+		mainAlias = !ccList.isEmpty() ? lastOf(ccList) + v_ : v_;
+	if (hasMain)
+		out.append(mainAlias);
+	return out;
+}
+
+inline QStringList processEnding(Ctx& ctx, const QString& prevVraw, const QStringList& ccRaw, int tone)
+{
+	const auto& vcVowels = vcVowelsMap();
+	const auto hasOto = [&](const QString& a, int t) { return ctx.hasOto(a, t); };
+	QStringList list;
+	const QString prevV_ = prevVraw;
+	if (ccRaw.isEmpty())
+	{
+		const QString a = prevV_ + QLatin1Char('-');
+		if (hasOto(a, tone))
+			list.append(a);
+		return list;
+	}
+	QString vc = prevV_ + ccRaw.at(0);
+	QString text2;
+	if (ccRaw.size() == 1)
+	{
+		vc = checkVcExceptions(vc) + QLatin1Char('-');
+		if (!hasOto(vc, tone))
+		{
+			if (vcVowels.contains(prevVraw))
+				vc = prevV_ + QLatin1Char('-');
+			text2 = vcVowels.value(prevV_) + ccRaw.at(0) + QLatin1Char('-');
+			if (text2 == QStringLiteral("ngk-"))
+				text2 = QStringLiteral("nk-");
+		}
+		list.append(vc);
+		if (!text2.isEmpty())
+			list.append(text2);
+		return list;
+	}
+	vc = checkVcExceptions(prevV_ + ccRaw.at(0)) + QLatin1Char('-');
+	int num2 = 0;
+	QString text3;
+	QString text4 = prevV_;
+	if (prevV_ == QStringLiteral("i") && ccRaw.at(0) == QStringLiteral("ng"))
+		text4 = QStringLiteral("1");
+	if (ccRaw.size() > 2)
+	{
+		text3 = text4 + ccRaw.at(0) + ccRaw.at(1) + ccRaw.at(2) + QLatin1Char('-');
+		vc = text3;
+		num2 = 2;
+		if (text3 == QStringLiteral("1ngks-"))
+			text3 = QStringLiteral("1nks-");
+		if (!hasOto(text3, tone))
+		{
+			text3 = ccRaw.at(0) + ccRaw.at(1) + ccRaw.at(2) + QLatin1Char('-');
+			vc = text4 + ccRaw.at(0) + QLatin1Char('-');
+			num2 = 2;
+		}
+	}
+	if (!hasOto(text3, tone) || text3.isEmpty())
+	{
+		text3 = text4 + ccRaw.at(0) + ccRaw.at(1) + QLatin1Char('-');
+		vc = text3;
+		num2 = 1;
+		if (text3 == QStringLiteral("1ngk-"))
+			text3 = QStringLiteral("1nk-");
+	}
+	if (!hasOto(text3, tone))
+	{
+		text3 = text4 + ccRaw.at(0) + QLatin1Char('-');
+		vc = text3;
+		num2 = 0;
+	}
+	if (ccRaw.at(0) + ccRaw.at(1) == QStringLiteral("sp"))
+	{
+		text3 = text4 + QLatin1Char(' ') + ccRaw.at(0) + ccRaw.at(1);
+		vc = text3;
+		num2 = 1;
+	}
+	if (vcVowels.contains(prevV_))
+	{
+		vc = prevV_ + QLatin1Char('-');
+		text3 = vc;
+		num2 = 0;
+	}
+	if (hasOto(text3, tone))
+	{
+		if (hasOto(vc, tone))
+			list.append(vc);
+		if (vc != text3 && !text3.isEmpty())
+			list.append(text3);
+	}
+	for (int i = num2; i < ccRaw.size() - 1; ++i)
+	{
+		text2 = ccRaw.at(i) + ccRaw.at(i + 1) + QLatin1Char('-');
+		if (vcVowels.contains(prevV_) && list.size() == 1)
+		{
+			QString text6 = vcVowels.value(prevV_) + ccRaw.at(i) + QLatin1Char('-');
+			text6 = text6.replace(QStringLiteral("ngk"), QStringLiteral("nk"));
+			list.append(text6);
+		}
+		if (!hasOto(text2, tone))
+		{
+			text2 = ccRaw.at(i) + ccRaw.at(i + 1);
+			if (vcVowels.contains(prevV_) && list.size() == 1)
+				list.append(vcVowels.value(prevV_) + ccRaw.at(i));
+		}
+		if (!hasOto(text2, tone))
+		{
+			text2 = ccRaw.at(i) + QLatin1Char(' ') + ccRaw.at(i + 1);
+			if (vcVowels.contains(prevV_) && list.size() == 1)
+				list.append(vcVowels.value(prevV_) + QLatin1Char(' ') + ccRaw.at(i));
+		}
+		if (!hasOto(text2, tone))
+		{
+			text2 = ccRaw.at(i) + QLatin1Char('x');
+			if (vcVowels.contains(prevV_) && list.size() == 1)
+				list.append(vcVowels.value(prevV_) + QLatin1Char('x'));
+			if (i == ccRaw.size() - 2)
+			{
+				list.append(text2);
+				text2 = ccRaw.at(i + 1) + QLatin1Char('x');
+				if (vcVowels.contains(prevV_) && list.size() == 1)
+					list.append(ccRaw.at(i) + QLatin1Char('x'));
+			}
+		}
+		text2 = text2.replace(QStringLiteral("ngk"), QStringLiteral("nk"));
+		if (hasOto(text2, tone))
+			list.append(text2);
+	}
+	return list;
+}
+
+} // namespace vccvdetail
+
 int UtauInstrument::effectivePhonemizerFor(const QString& lyric) const
 
 {
 	const int strategy = phonemizerStrategyForCode(m_phonemizer);
+	if (strategy == 7)
+		return isJapaneseLyricHybrid(lyric) ? 0 : 7;
 	if (strategy == 6)
 		return isJapaneseLyricHybrid(lyric) ? 0 : 6;
+	if (strategy == 8)
+		return 8;
 	if (strategy != 4)
 		return strategy;
 	return isJapaneseLyricHybrid(lyric) ? 0 : 2;
@@ -2731,6 +3410,8 @@ void UtauInstrument::refreshSnapshot()
 		// the group's notes in Pass 2.
 		bool isPreC = false;
 		bool isTrailingVc = false;
+		bool noNotes = false;
+		int phoneIndex = 0;
 		int effPhon = 0;
 		double vcConsPortionMs = 0;
 		bool hasCustomPos = false;
@@ -2742,6 +3423,10 @@ void UtauInstrument::refreshSnapshot()
 	double prevNoteEndMs = 0;
 	double prevPreutterMs = 0;
 	double prevGroupDurMs = 0;
+	QStringList prevEnTailCc;
+	QString prevEnLastVowel;
+	int prevEnTone = 60;
+	bool prevWasEnCc = false;
 
 	auto stripHintLocal = [](const QString& in, QString* hintOut) {
 		QString out = in;
@@ -2841,7 +3526,7 @@ void UtauInstrument::refreshSnapshot()
 		const int effPhon = effectivePhonemizerFor(sn.lyric);
 		QString adjPrevLyric = prevLyric;
 		QString adjNextLyric = nextLyric;
-		if (phonemizerStrategyForCode(m_phonemizer) == 4)
+		if (phonemizerStrategyForCode(m_phonemizer) == 7)
 		{
 			const bool curJa = isJapaneseLyricHybrid(sn.lyric);
 			auto adjustNeighbour = [&curJa](const QString& nb, bool isPrev) {
@@ -2879,6 +3564,290 @@ void UtauInstrument::refreshSnapshot()
 				}
 			}
 		}
+		// Proper English VCCV (hybrid EN side / pure EN VCCV): generate
+		// the full phone sequence for this group via the ported
+		// EnglishVCCV ProcessSyllable/ProcessEnding, placed backwards
+		// from each vowel note (OU MakePhonemes spacing), then flow
+		// through the generic ValidateOverlap machinery.
+		if ((effPhon == 7 || effPhon == 8) && sn.ovrAlias[0].isEmpty() && sn.ovrAlias[1].isEmpty())
+		{
+			const QString lyricWorkV = stripHintLocal(sn.lyric, nullptr);
+			const QStringList symbols = enVccvSymbols(lyricWorkV);
+			if (!symbols.isEmpty())
+			{
+				const bool contiguousPrevEn = prevWasEnCc && prevEndTick == posTick;
+				QVector<int> vidx;
+				for (int si = 0; si < symbols.size(); ++si)
+					if (vccvIsVowelSymbol(symbols.at(si)))
+						vidx.push_back(si);
+				if (vidx.isEmpty())
+					vidx.push_back(symbols.size() - 1);
+
+				vccvdetail::Ctx ctx;
+				ctx.hasOto = [this, &wantedColor](const QString& a, int tone) {
+					UtauOtoEntry e; QString m;
+					return m_bank.findAliasForTests({a}, tone, wantedColor, e, m);
+				};
+				auto resolveAlias = [this, &wantedColor, &ctx](const QString& alias, int tone,
+						UtauOtoEntry& outEntry) {
+					QString m;
+					if (m_bank.findAliasForTests({vccvdetail::validateAlias(ctx, alias)}, tone, wantedColor, outEntry, m))
+						return true;
+					return m_bank.findAliasForTests({alias}, tone, wantedColor, outEntry, m);
+				};
+				auto spacingOf = [](const UtauOtoEntry& e, double stretch) {
+					return e.overlapMs < 0 ? (e.preutteranceMs - e.overlapMs) * stretch
+							: e.preutteranceMs * stretch;
+				};
+
+				double chainPrevPreutter = prevPreutterMs;
+				double chainPrevPosSnapshot = prevNoteEndMs;
+				double chainPrevDurMs = prevGroupDurMs;
+				bool chainHasPrev = !tmpPhones.isEmpty();
+				int groupPhoneIdx = 0;
+				int lastVowelNoteIndex = i;
+				int lastVowelTonePitch = lookupPitch;
+
+				// Vowel slots: one per vowel; OU HandleNotEnoughNotes splits
+				// the last note equally when vowels outnumber group notes.
+				struct VowelSlot { int noteIndex; double posMs; double durMs; };
+				QVector<VowelSlot> vowelSlots;
+				{
+					const int groupNoteCount = groupEnd - i + 1;
+					for (int k = 0; k < vidx.size(); ++k)
+					{
+						VowelSlot slot;
+						if (k < groupNoteCount)
+						{
+							slot.noteIndex = i + k;
+							slot.posMs = notes[i + k].startMs;
+							slot.durMs = notes[i + k].endMs - notes[i + k].startMs;
+						}
+						else
+						{
+							const double slice = (groupLast.endMs - groupLast.startMs) / (vidx.size() - groupNoteCount + 1);
+							slot.noteIndex = groupEnd;
+							slot.posMs = groupLast.startMs + (k - groupNoteCount + 1) * slice;
+							slot.durMs = slice;
+						}
+						vowelSlots.push_back(slot);
+					}
+				}
+				for (int k = 0; k < vidx.size(); ++k)
+				{
+					const int vowelNoteIndex = vowelSlots[k].noteIndex;
+					const auto& vn = notes[vowelNoteIndex];
+					const int vowelTonePitch = vn.pitch + vn.toneShift;
+					lastVowelNoteIndex = vowelNoteIndex;
+					lastVowelTonePitch = vowelTonePitch;
+					VccvSyllable sy;
+					sy.v = symbols.at(vidx[k]);
+					sy.vowelTone = vowelTonePitch;
+					if (k == 0)
+					{
+						sy.prevV = contiguousPrevEn ? prevEnLastVowel : QString();
+						sy.cc = contiguousPrevEn ? prevEnTailCc : QStringList{};
+						for (int si = 0; si < vidx[0]; ++si)
+							sy.cc.append(symbols.at(si));
+						sy.prevWordConsonantsCount = contiguousPrevEn ? prevEnTailCc.size() : 0;
+						sy.tone = contiguousPrevEn ? prevEnTone : vowelTonePitch;
+					}
+					else
+					{
+						sy.prevV = symbols.at(vidx[k - 1]);
+						for (int si = vidx[k - 1] + 1; si < vidx[k]; ++si)
+							sy.cc.append(symbols.at(si));
+						sy.tone = notes[vowelSlots[k - 1].noteIndex].pitch +
+								notes[vowelSlots[k - 1].noteIndex].toneShift;
+					}
+					QStringList aliases = vccvdetail::processSyllable(ctx, sy);
+					if (aliases.isEmpty())
+						aliases = {sy.v};
+
+					const double stretchV = phoneStretch(effVelOf(vn));
+					const double vowelPosMs = vowelSlots[k].posMs +
+							(k == 0 ? sn.ovrOffsetTicks[0] * tempoMap.msPerUstTickAt(posTick) : 0.0);
+					QVector<UtauOtoEntry> entries(aliases.size());
+					QVector<char> foundFlags(aliases.size(), 0);
+					QVector<double> spacings(aliases.size(), 0.0);
+					for (int j = 0; j < aliases.size(); ++j)
+					{
+						const int toneJ = (j == aliases.size() - 1) ? vowelTonePitch : sy.tone;
+						foundFlags[j] = resolveAlias(aliases.at(j), toneJ, entries[j]) ? 1 : 0;
+						spacings[j] = foundFlags[j] ? spacingOf(entries[j], stretchV) : 80.0;
+					}
+					QVector<double> positions(aliases.size(), vowelPosMs);
+					for (int j = (int)aliases.size() - 2; j >= 0; --j)
+						positions[j] = positions[j + 1] - spacings[j + 1];
+					const double containerMs = (k > 0)
+							? vowelSlots[k - 1].durMs
+							: (contiguousPrevEn ? prevGroupDurMs : -1.0);
+					if (containerMs > 0 && aliases.size() > 1)
+					{
+						const double totalSpan = vowelPosMs - positions.first();
+						const double maxSpan = containerMs * 0.8;
+						if (totalSpan > maxSpan && totalSpan > 0)
+						{
+							const double f = maxSpan / totalSpan;
+							for (int j = 0; j < aliases.size() - 1; ++j)
+								positions[j] = vowelPosMs - (vowelPosMs - positions[j]) * f;
+						}
+					}
+
+					for (int j = 0; j < aliases.size(); ++j)
+					{
+						const bool isMain = (k == 0 && j == aliases.size() - 1);
+						PhoneTmp pt;
+						pt.noteIndex = vowelNoteIndex;
+						pt.lastIndex = groupEnd;
+						pt.effPhon = effPhon;
+						pt.valid = foundFlags[j] != 0;
+						pt.noNotes = !isMain;
+						pt.phoneIndex = groupPhoneIdx++;
+						pt.transition = pt.valid && aliases.at(j) != vn.lyric;
+						pt.vol = vn.exprVol >= 0 ? vn.exprVol : 100.0f;
+						pt.atk = vn.exprAtk >= 0 ? vn.exprAtk : 100.0f;
+						pt.dec = vn.exprDec >= 0 ? vn.exprDec : 0.0f;
+						pt.atkDelta = (j == aliases.size() - 1) ? sn.ovrAttackDelta[0] : 0.0f;
+						pt.relDelta = (j == aliases.size() - 1) ? sn.ovrReleaseDelta[0] : 0.0f;
+						pt.crossfade = true;
+						if (pt.valid)
+						{
+							pt.entry = entries[j];
+							const double thisPos = positions[j];
+							double gapMs = 0.0;
+							double prevDur = chainPrevDurMs;
+							bool hasPrevV = chainHasPrev;
+							if (j == 0 && k == 0)
+							{
+								gapMs = thisPos - prevNoteEndMs;
+								hasPrevV = !tmpPhones.isEmpty();
+							}
+							else if (j > 0)
+							{
+								prevDur = std::max(1.0, positions[j] - positions[j - 1]);
+								hasPrevV = true;
+							}
+							else
+							{
+								prevDur = std::max(1.0, thisPos - chainPrevPosSnapshot);
+								hasPrevV = true;
+							}
+							if (!isMain)
+							{
+								pt.hasCustomPos = true;
+								pt.customPosMs = thisPos;
+							}
+							validateOverlap(pt, entries[j], stretchV, gapMs, prevDur,
+									chainPrevPreutter, hasPrevV, 0.0, 0.0);
+							if (hasPrevV && !tmpPhones.isEmpty())
+							{
+								auto& prevPhone = tmpPhones.last();
+								prevPhone.tailIntrudeMs = pt.adjacentPrev
+										? std::max(pt.preutterMs, pt.preutterMs - pt.overlapMs) : 0;
+								prevPhone.tailOverlapMs = pt.adjacentPrev
+										? std::max(pt.overlapMs, 0.0) : 0;
+							}
+							chainPrevPreutter = pt.preutterMs;
+							chainPrevDurMs = prevDur;
+							chainHasPrev = true;
+							chainPrevPosSnapshot = thisPos;
+						}
+						tmpPhones.push_back(pt);
+					}
+				}
+
+				// Tail consonants after the last vowel: carry into the
+				// next EN syllable when contiguous EN follows, else
+				// emit ProcessEnding phones (phrase end / gap / JA-next).
+				const QStringList tailCc = symbols.mid(vidx.last() + 1);
+				bool nextContiguousEn = false;
+				if (groupEnd + 1 < notes.size() &&
+						flat[groupEnd + 1].posTick == flat[groupEnd].endTick)
+				{
+					const int nextEff = effectivePhonemizerFor(notes[groupEnd + 1].lyric);
+					nextContiguousEn = (nextEff == 7 || nextEff == 8);
+				}
+				if (nextContiguousEn)
+				{
+					prevEnTailCc = tailCc;
+					prevEnLastVowel = symbols.at(vidx.last());
+					prevEnTone = lastVowelTonePitch;
+					prevWasEnCc = true;
+				}
+				else
+				{
+					prevWasEnCc = false;
+					const QStringList endAliases = vccvdetail::processEnding(
+							ctx, symbols.at(vidx.last()), tailCc, lastVowelTonePitch);
+					if (!endAliases.isEmpty())
+					{
+						const auto& vnL = notes[lastVowelNoteIndex];
+						const double stretchL = phoneStretch(effVelOf(vnL));
+						QVector<UtauOtoEntry> eEntries(endAliases.size());
+						QVector<char> eFound(endAliases.size(), 0);
+						QVector<double> eSpacings(endAliases.size(), 0.0);
+						for (int j = 0; j < endAliases.size(); ++j)
+						{
+							eFound[j] = resolveAlias(endAliases.at(j), lastVowelTonePitch, eEntries[j]) ? 1 : 0;
+							eSpacings[j] = eFound[j] ? spacingOf(eEntries[j], stretchL) : 80.0;
+						}
+						double totalLen = 0;
+						for (double s : eSpacings)
+							totalLen += s;
+						double endPos = std::max(chainPrevPosSnapshot + 5.0,
+								groupLast.endMs - totalLen);
+						double prevDurE = std::max(1.0, endPos - chainPrevPosSnapshot);
+						for (int j = 0; j < endAliases.size(); ++j)
+						{
+							PhoneTmp pt;
+							pt.noteIndex = lastVowelNoteIndex;
+							pt.lastIndex = groupEnd;
+							pt.effPhon = effPhon;
+							pt.valid = eFound[j] != 0;
+							pt.noNotes = true;
+							pt.phoneIndex = groupPhoneIdx++;
+							pt.transition = true;
+							pt.vol = vnL.exprVol >= 0 ? vnL.exprVol : 100.0f;
+							pt.atk = vnL.exprAtk >= 0 ? vnL.exprAtk : 100.0f;
+							pt.dec = vnL.exprDec >= 0 ? vnL.exprDec : 0.0f;
+							pt.crossfade = true;
+							if (pt.valid)
+							{
+								pt.entry = eEntries[j];
+								pt.hasCustomPos = true;
+								pt.customPosMs = endPos;
+								validateOverlap(pt, eEntries[j], stretchL, 0.0, prevDurE,
+										chainPrevPreutter, true, 0.0, 0.0);
+								if (!tmpPhones.isEmpty())
+								{
+									auto& prevPhone = tmpPhones.last();
+									prevPhone.tailIntrudeMs = pt.adjacentPrev
+											? std::max(pt.preutterMs, pt.preutterMs - pt.overlapMs) : 0;
+									prevPhone.tailOverlapMs = pt.adjacentPrev
+											? std::max(pt.overlapMs, 0.0) : 0;
+								}
+								chainPrevPreutter = pt.preutterMs;
+								prevDurE = std::max(1.0, eSpacings[j]);
+							}
+							tmpPhones.push_back(pt);
+							endPos += eSpacings[j];
+						}
+					}
+				}
+
+				prevWasEnCc = false;
+		prevLyric = sn.lyric;
+				prevEndTick = flat[groupEnd].endTick;
+				prevNoteEndMs = groupLast.endMs;
+				prevGroupDurMs = groupLast.endMs - sn.startMs;
+				prevPreutterMs = chainPrevPreutter;
+				i = groupEnd + 1;
+				continue;
+			}
+		}
+		if (effPhon == 7 || effPhon == 8)
+			selPhon = 3;
 		const bool found = selectEntryFor(m_bank, effLyric, lookupPitch, adjPrevLyric,
 				adjNextLyric, posTick, prevEndTick, selPhon, wantedColor,
 				sn.alternate, sn.ovrAlias[0], entry, matchedTest);
@@ -3303,7 +4272,7 @@ void UtauInstrument::refreshSnapshot()
 			PhonemeInfo info;
 			info.alias = ph.entry.alias;
 			info.note = ph.sourceNote;
-			info.overrideIndex = ph.isPreC ? 2 : ph.isTrailingVc ? 1 : 0;
+			info.overrideIndex = ph.phoneIndex;
 			const double stretchI = phoneStretch(ph.velocity);
 			info.autoPreutterMs = ph.entry.preutteranceMs * stretchI;
 			info.autoOverlapMs = ph.entry.overlapMs * stretchI;
@@ -3402,7 +4371,7 @@ void UtauInstrument::refreshSnapshot()
 		{
 			// OU keeps error notes in the phrase note list for pitch
 			// purposes even though they emit no phoneme.
-			if (!tp.isPreC && !tp.isTrailingVc)
+			if (!tp.isPreC && !tp.isTrailingVc && !tp.noNotes)
 			{
 				PhonemeInfo errInfo;
 				errInfo.alias = sn.lyric;
@@ -3418,7 +4387,7 @@ void UtauInstrument::refreshSnapshot()
 			}
 			continue;
 		}
-		if (!tp.isPreC && !tp.isTrailingVc && !curNotes.isEmpty() &&
+		if (!tp.isPreC && !tp.isTrailingVc && !tp.noNotes && !curNotes.isEmpty() &&
 				sn.startMs > curNotes.last().endMs + 0.5)
 			flushPhrase();
 		PhrasePhone phone;
@@ -3446,6 +4415,8 @@ void UtauInstrument::refreshSnapshot()
 				: (tp.isPreC ? false : sn.direct);
 		phone.crossfade = tp.crossfade;
 		phone.isPreC = tp.isPreC;
+		phone.noNotes = tp.noNotes;
+		phone.phoneIndex = tp.isPreC ? 2 : tp.isTrailingVc ? 1 : tp.phoneIndex;
 		phone.isTrailingVc = tp.isTrailingVc;
 		phone.atkDelta = tp.atkDelta;
 		phone.relDelta = tp.relDelta;
@@ -3462,7 +4433,7 @@ void UtauInstrument::refreshSnapshot()
 		if (curPhones.isEmpty())
 			curPhraseTempo = tempoMap.bpmAt(flat[tp.noteIndex].posTick);
 		curPhones.push_back(phone);
-		if (!tp.isPreC && !tp.isTrailingVc)
+		if (!tp.isPreC && !tp.isTrailingVc && !tp.noNotes)
 		{
 			for (int k = tp.noteIndex; k <= tp.lastIndex; ++k)
 				curNotes.push_back(notes[k]);
@@ -4826,6 +5797,34 @@ void UtauInstrument::previewVoicebankNote(int midiKey, const QString& lyric,
 			effLyric = conv;
 		}
 		effPhon = 0;
+	}
+	if (effPhon == 7 || effPhon == 8)
+	{
+		// Preview the VCCV syllable's vowel phone (direct alias).
+		const QStringList syms = enVccvSymbols(effLyric);
+		if (!syms.isEmpty())
+		{
+			VccvSyllable sy;
+			int firstVowel = -1;
+			for (int si = 0; si < syms.size(); ++si)
+				if (vccvIsVowelSymbol(syms.at(si))) { firstVowel = si; break; }
+			if (firstVowel < 0)
+				firstVowel = syms.size() - 1;
+			sy.v = syms.at(firstVowel);
+			sy.tone = midiKey + toneShift;
+			sy.vowelTone = midiKey + toneShift;
+			for (int si = 0; si < firstVowel; ++si)
+				sy.cc.append(syms.at(si));
+			vccvdetail::Ctx ctx;
+			ctx.hasOto = [this, &effColor](const QString& a, int tone) {
+				UtauOtoEntry e; QString m;
+				return m_bank.findAliasForTests({a}, tone, effColor, e, m);
+			};
+			const QStringList aliases = vccvdetail::processSyllable(ctx, sy);
+			if (!aliases.isEmpty())
+				effLyric = aliases.last();
+			effPhon = 3;
+		}
 	}
 	// OU tone-shift semantics: oto lookup at tone+shift (source slice
 	// changes), sung at the written tone (phone.tone = midiKey).

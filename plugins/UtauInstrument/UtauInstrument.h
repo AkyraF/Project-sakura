@@ -218,6 +218,8 @@ private:
 		bool direct = false;
 		bool crossfade = true; // OU UPhoneme.crossfade (NotClossfade consonants)
 		bool isPreC = false, isTrailingVc = false;
+		bool noNotes = false; // inserted phone: must not re-add group notes in Pass 2
+		int phoneIndex = 0; // phoneme-lane override index within the note group
 		float atkDelta = 0, relDelta = 0;
 		const Note* sourceNote = nullptr;
 		double positionMs = 0; // note start (absolute)
