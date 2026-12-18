@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo.png" width="160" alt="Utams Sakura logo">
+</p>
+
 # Utams Sakura
 
 **Utams Sakura** is a fork of [LMMS](https://lmms.io) 1.3.0-alpha.2 (GPLv2+)
