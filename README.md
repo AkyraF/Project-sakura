@@ -11,6 +11,17 @@ VOCALOID4-library player — no external wrappers, no extracted audio,
 installed voicebanks are read in place. It is tuned for a stable,
 low-CPU experience on a normal PC (see Performance below).
 
+## Screenshots
+
+### Main track list
+![Utams Sakura track list](docs/screenshots/track-list.png)
+
+### UTAU Piano Roll (Phenomizer Engine U)
+![UTAU piano roll](docs/screenshots/utau-piano-roll.png)
+
+### SoundFont Player (SF2 / SF3)
+<img src="docs/screenshots/sf2-player.png" width="420" alt="SoundFont Player">
+
 ## Instruments
 
 ### Phenomizer Engine U (UTAU)
