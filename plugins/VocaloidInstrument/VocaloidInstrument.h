@@ -297,7 +297,8 @@ private:
 	std::vector<SampleFrame> toEngineStereo(const std::vector<double>& mono, int fs) const;
 	std::vector<int> buildPitchBend(const Note* note, double durationMs,
 			int noteStartTick, const TempoMap& tempoMap,
-			double prevAdjTone, bool prevContiguous, double* bendStartOut) const;
+			double prevAdjTone, bool prevContiguous, double* bendStartOut,
+			double smoothStartMs = 0.0, double smoothLandMs = 0.0) const;
 	double pitdCentsAt(double absTick) const;
 	double songPosMs() const;
 	// False when the track is muted (LMMS mutes non-solo tracks when a

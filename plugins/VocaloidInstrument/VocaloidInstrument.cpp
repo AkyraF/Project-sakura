@@ -1907,7 +1907,8 @@ double VocaloidInstrument::pitdCentsAt(double absTick) const
 
 std::vector<int> VocaloidInstrument::buildPitchBend(const Note* note, double durationMs,
 		int noteStartTick, const TempoMap& tempoMap,
-		double prevAdjTone, bool prevContiguous, double* bendStartOut) const
+		double prevAdjTone, bool prevContiguous, double* bendStartOut,
+		double smoothStartMs, double smoothLandMs) const
 {
 	std::vector<int> bend;
 	if (!note)
@@ -1924,13 +1925,25 @@ std::vector<int> VocaloidInstrument::buildPitchBend(const Note* note, double dur
 	// VOCALOID4 portamento follows the UTAU VCV pair semantics:
 	// notes without pitch points get the auto pair (-40/+40ms,
 	// snap-first handled below) when tick-adjacent to the previous.
+	bool autoPortaPair = false;
 	if (prevContiguous && points.isEmpty())
 	{
 		const double prevDelta = (prevAdjTone - currAdjTone) * 100.0;
 		points.push_back({-40.0, prevDelta, 's'});
 		points.push_back({40.0, 0.0, 's'});
+		autoPortaPair = true;
 	}
 	const int origCount = points.size();
+	// Automatic/default portamento pair: two points around the note
+	// boundary (snap-first start, zero landing). Only these are retimed
+	// to the phonemizer's onset in smooth mode; custom pitch curves keep
+	// their authored timing in both portamento modes.
+	const bool defaultPortaGlide = prevContiguous && origCount == 2 &&
+			points[0].xMs < -0.5 && points[1].xMs > 0.5 &&
+			std::abs(points[1].yCents) < 0.5 &&
+			(autoPortaPair || note->pitchSnapFirst());
+	const double origGlideStart = points.isEmpty() ? 0.0 : points.first().xMs;
+	const double origGlideLand = points.isEmpty() ? 0.0 : points.last().xMs;
 	if (!points.isEmpty() && note->pitchSnapFirst())
 	{
 		points[0].yCents = prevContiguous ? (prevAdjTone - currAdjTone) * 100.0 : 0.0;
@@ -1949,9 +1962,22 @@ std::vector<int> VocaloidInstrument::buildPitchBend(const Note* note, double dur
 	// Bend array covers [bendStart, durationMs]: negative bendStart
 	// keeps the pre-note half of portamento glides (points with
 	// x < 0) instead of clipping them at the note boundary.
-	const double bendStart = (m_portamentoMode != 1 || points.isEmpty())
+	//
+	// Smooth mode retimes the automatic/default note-to-note glide to
+	// the phonemizer's timing: it begins where the note's first phoneme
+	// starts sounding (smoothStartMs, relative to the note start) and
+	// lands on the main phone's anchor / vowel boundary (smoothLandMs).
+	// Both the UTAU and VOCALOID4 copies derive this from their own
+	// phone timing, so the pitch transition matches the phonemes and the
+	// two engines agree. Custom pitch curves and legacy mode are
+	// unaffected.
+	const bool warpGlide = m_portamentoMode == 1 && defaultPortaGlide &&
+			smoothStartMs < -0.5 && smoothLandMs > smoothStartMs + 0.5;
+	double bendStart = (m_portamentoMode != 1 || points.isEmpty())
 		? 0.0
 		: std::min(0.0, points.first().xMs);
+	if (warpGlide)
+		bendStart = smoothStartMs;
 	if (bendStartOut)
 	{
 		*bendStartOut = bendStart;
@@ -2000,18 +2026,32 @@ std::vector<int> VocaloidInstrument::buildPitchBend(const Note* note, double dur
 		}
 		return points.last().yCents;
 	};
+	auto evalDelta = [&](double tMs) -> double {
+		if (!warpGlide)
+			return pitchDelta(tMs);
+		if (tMs <= smoothStartMs)
+			return pitchDelta(origGlideStart);
+		if (tMs < smoothLandMs)
+		{
+			const double f = (tMs - smoothStartMs) / (smoothLandMs - smoothStartMs);
+			return pitchDelta(origGlideStart + f * (origGlideLand - origGlideStart));
+		}
+		return pitchDelta(tMs + (origGlideLand - smoothLandMs));
+	};
 
 	auto* detuneClip = (note->detuning() && note->detuning()->automationClip())
 			? note->detuning()->automationClip() : nullptr;
 	for (int i = 0; i < count; ++i)
 	{
 		const double tMs = bendStart + i * 5.0;
-		double cents = note->tuningCents() + pitchDelta(tMs);
+		double cents = note->tuningCents() + evalDelta(tMs);
 		const double absTick = tempoMap.msToTick(startMs + tMs);
 		cents += pitdCentsAt(absTick);
 		if (detuneClip)
 		{
-			const double tick = absTick - noteStartTick;
+			// Pre-note glide samples (smooth mode) read the clip's value
+			// at the note start instead of the negative-tick zero.
+			const double tick = std::max(0.0, absTick - noteStartTick);
 			cents += detuneClip->valueAt(TimePos((int)std::lround(tick))) * 100.0f;
 		}
 		bend[i] = std::clamp((int)std::lround(cents), -2048, 2047);
@@ -2109,10 +2149,22 @@ double VocaloidInstrument::pitchCentsAt(const Phrase& phrase, double absMs) cons
 	if (phrase.notes.isEmpty())
 		return 6000.0;
 	const SnapNote* note = &phrase.notes.first();
+	const SnapNote* active = &phrase.notes.first();
 	for (const auto& cand : phrase.notes)
 	{
 		if (absMs >= cand.startMs + cand.bendStartMs)
 			note = &cand;
+		else
+			break;
+	}
+	// Vibrato belongs to the note actually sounding at absMs: in smooth
+	// mode the pitch curve hands over early (at the phoneme onset /
+	// glide start), which must not cut the previous note's vibrato
+	// short or start the next note's vibrato before its boundary.
+	for (const auto& cand : phrase.notes)
+	{
+		if (absMs >= cand.startMs)
+			active = &cand;
 		else
 			break;
 	}
@@ -2131,12 +2183,12 @@ double VocaloidInstrument::pitchCentsAt(const Phrase& phrase, double absMs) cons
 			detune = note->detuneCents[i];
 	}
 	double cents = note->pitch * 100.0 + detune;
-	if (note->vibLength > 0)
+	if (active->vibLength > 0)
 	{
-		const double relMs = std::max(0.0, absMs - note->startMs);
-		const double durMs = std::max(1.0, note->endMs - note->startMs);
-		cents += evalVibratoCents(note->vibLength, note->vibPeriod, note->vibDepth,
-				note->vibIn, note->vibOut, note->vibShift, note->vibDrift, relMs, durMs);
+		const double relMs = std::max(0.0, absMs - active->startMs);
+		const double durMs = std::max(1.0, active->endMs - active->startMs);
+		cents += evalVibratoCents(active->vibLength, active->vibPeriod, active->vibDepth,
+				active->vibIn, active->vibOut, active->vibShift, active->vibDrift, relMs, durMs);
 	}
 	cents += modPlusCentsAt(phrase, absMs);
 	return cents;
@@ -2253,6 +2305,7 @@ void VocaloidInstrument::refreshSnapshot()
 	mixS(m_engineMode == 2 ? m_resamplerFlags : QString());
 	mixU((uint64_t)(uint32_t)m_phonemizer);
 	mixS(m_defaultColor);
+	mixU((uint64_t)(uint32_t)m_portamentoMode);
 	mixU((uint64_t)tempoMap.segTicks.size());
 	for (int i = 0; i < tempoMap.segTicks.size(); ++i)
 	{
@@ -2954,6 +3007,77 @@ void VocaloidInstrument::refreshSnapshot()
 		i = groupEnd + 1;
 	}
 
+	// Smooth note-to-note portamento alignment (smooth mode only): the
+	// phonemizer already places each note's phones relative to its
+	// boundary (preutterance, Presamp preC / VCCV lead-ins, VOCALOID4
+	// articulation / trailing VC). Re-time the automatic note-to-note
+	// glide to begin where this note's first phoneme starts sounding and
+	// to land on its main phone's anchor (the vowel boundary), so the
+	// note arrives on pitch exactly when its phoneme does - identically
+	// in the UTAU and VOCALOID4 engines, without touching custom pitch
+	// curves or the legacy clip-at-note mode.
+	if (m_portamentoMode == 1)
+	{
+		QVector<double> smoothGlideOnset(notes.size(), 0.0);
+		QVector<double> smoothGlideLand(notes.size(), 0.0);
+		QVector<char> smoothHasOnset(notes.size(), 0);
+		QVector<char> smoothHasLand(notes.size(), 0);
+		for (const auto& tp : tmpPhones)
+		{
+			if (!tp.valid || tp.isTrailingVc || tp.noteIndex < 0 ||
+					tp.noteIndex >= notes.size())
+				continue;
+			const auto& sn = notes[tp.noteIndex];
+			const double posMs = tp.hasCustomPos ? tp.customPosMs
+					: sn.startMs + sn.ovrOffsetTicks[tp.isPreC ? 2 : 0] *
+							tempoMap.msPerUstTickAt(flat[tp.noteIndex].posTick);
+			const double onsetMs = posMs - tp.preutterMs;
+			if (!smoothHasOnset[tp.noteIndex] || onsetMs < smoothGlideOnset[tp.noteIndex])
+			{
+				smoothHasOnset[tp.noteIndex] = 1;
+				smoothGlideOnset[tp.noteIndex] = onsetMs;
+			}
+			if (!tp.isPreC)
+			{
+				smoothHasLand[tp.noteIndex] = 1;
+				smoothGlideLand[tp.noteIndex] = posMs;
+			}
+		}
+		for (int ni = 1; ni < notes.size(); ++ni)
+		{
+			if (notes[ni].lyric.startsWith(QLatin1Char('+')))
+				continue; // extender note: same phoneme group as previous note
+			if (!smoothHasOnset[ni] || !smoothHasLand[ni])
+				continue;
+			if (flat[ni - 1].endTick != flat[ni].posTick)
+				continue; // legato note-to-note transitions only
+			const double noteStart = notes[ni].startMs;
+			const double prevSpan = std::max(0.0, noteStart - notes[ni - 1].startMs);
+			// Never start the glide before the previous note starts (and
+			// never after the landing anchor): keeps pitch ownership
+			// thresholds monotonic for pitchCentsAt and the transition
+			// continuous with the previous note's landed pitch.
+			const double startRel = std::max(smoothGlideOnset[ni] - noteStart, -prevSpan);
+			const double landRel = smoothGlideLand[ni] - noteStart;
+			if (startRel >= -0.5 || startRel >= landRel - 0.5)
+				continue;
+			const double durMs = notes[ni].endMs - noteStart;
+			if (durMs <= 1.0)
+				continue;
+			const double prevAdj = flat[ni - 1].note->key() +
+					flat[ni - 1].note->tuningCents() / 100.0;
+			double newBendStart = 0.0;
+			notes[ni].detuneCents = buildPitchBend(flat[ni].note, durMs, flat[ni].posTick,
+					tempoMap, prevAdj, true, &newBendStart, startRel, landRel);
+			notes[ni].bendStartMs = newBendStart;
+			if (notes[ni].detuneCents.empty())
+			{
+				notes[ni].detuneCents.assign(
+						std::max(1, (int)std::ceil((durMs - startRel) / 5.0)), 0);
+			}
+		}
+	}
+
 	// Pass 2: group into phrases (split on gaps), durations + envelopes.
 	auto snapshot = std::make_shared<Snapshot>();
 	snapshot->hash = cheapHash;
@@ -3036,7 +3160,8 @@ void VocaloidInstrument::refreshSnapshot()
 		phrase.phones = curPhones;
 		QString key = m_bankFolder + QLatin1Char('|') + QString::number(m_engineMode) +
 				QLatin1Char('|') + m_externalResampler + QLatin1Char('|') + m_resamplerFlags +
-				QLatin1Char('|') + QString::number(m_phonemizer);
+				QLatin1Char('|') + QString::number(m_phonemizer) + QLatin1Char('|') +
+				QString::number(m_portamentoMode);
 		for (const auto& ph : phrase.phones)
 		{
 			// Position relative to the phrase start: moving an intact
@@ -4835,6 +4960,7 @@ void VocaloidInstrument::setPortamentoMode(int mode)
 {
 	m_portamentoMode = (mode == 1) ? 1 : 0;
 	clearPhraseCache();
+	m_forceSnapshotRebuild.store(true);
 	refreshSnapshot();
 }
 
