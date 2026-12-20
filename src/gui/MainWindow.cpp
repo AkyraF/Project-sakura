@@ -604,7 +604,7 @@ void MainWindow::resetWindowTitle()
 		title += " - " + tr( "Recover session. Please save your work!" );
 	}
 
-	setWindowTitle( title + " - " + tr( "Utams Sakura 1.0 (LMMS %1)" ).arg( LMMS_VERSION ) );
+	setWindowTitle( title + " - " + tr( "Utams Sakura 1.1 (LMMS %1)" ).arg( LMMS_VERSION ) );
 }
 
 

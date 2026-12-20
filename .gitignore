@@ -1,4 +1,4 @@
-/build/
+﻿/build/
 /target/
 /vst3sdk/
 /vst3sdk-build/
@@ -27,5 +27,5 @@ compile_commands.json
 
 
 /vst3probe/
-/Utams-Sakura-1.0-win64.zip
+/Utams-Sakura-*-win64.zip
 /vst3box.wav
