@@ -26,9 +26,27 @@
 #include "Sf2Player.h"
 
 #include <fluidsynth.h>
+#include <algorithm>
+#include <cmath>
+
 #include <QDebug>
 #include <QDomElement>
+#include <QFocusEvent>
+#include <QFrame>
+#include <QGridLayout>
+#include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPushButton>
+#include <QResizeEvent>
+#include <QSignalBlocker>
+#include <QSpinBox>
+#include <QStyle>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <QValidator>
 
 #include "ArrayVector.h"
 #include "AudioEngine.h"
@@ -40,7 +58,6 @@
 #include "Knob.h"
 #include "NotePlayHandle.h"
 #include "PathUtil.h"
-#include "PixmapButton.h"
 #include "Song.h"
 #include "fluidsynthshims.h"
 
@@ -942,241 +959,700 @@ namespace gui
 {
 
 
+// Custom SF2 knob: keeps Knob's editing behaviour (drag, wheel,
+// double-click numeric input, hint text) but paints the flat
+// ring + arc + pointer look of the redesigned panel. Repaints only
+// when the widget is updated by its model.
 class Sf2Knob : public Knob
 {
 public:
-	Sf2Knob( QWidget * _parent ) :
-			Knob( KnobType::Styled, _parent )
+	Sf2Knob( QWidget * _parent, const QColor & _accent, int _diameter ) :
+		Knob( KnobType::Bright26, _parent ),
+		m_accent( _accent )
 	{
-		setFixedSize( 31, 38 );
+		setFixedSize( _diameter, _diameter );
+	}
+
+protected:
+	void paintEvent( QPaintEvent * ) override
+	{
+		QPainter p( this );
+		p.setRenderHint( QPainter::Antialiasing, true );
+
+		const bool enabled = isEnabled();
+		const qreal w = width();
+		const qreal h = height();
+		const QPointF center( w / 2.0, h / 2.0 );
+		const qreal outerR = std::min( w, h ) * 0.40;
+		const qreal faceR = outerR - std::max( 2.5, outerR * 0.21 );
+		const qreal arcR = std::min( w, h ) * 0.475;
+		const qreal arcW = std::max( 2.0, std::min( w, h ) * 0.058 );
+
+		double norm = 0.0;
+		if( model() && model()->maxValue() != model()->minValue() )
+		{
+			norm = std::clamp(
+				( static_cast<double>( model()->value() ) - static_cast<double>( model()->minValue() ) ) /
+					( static_cast<double>( model()->maxValue() ) - static_cast<double>( model()->minValue() ) ),
+				0.0, 1.0 );
+		}
+
+		// drop shadow
+		p.setPen( Qt::NoPen );
+		p.setBrush( QColor( 0, 0, 0, 70 ) );
+		p.drawEllipse( center + QPointF( 0.0, 1.5 ), outerR, outerR );
+
+		// body ring + face
+		p.setBrush( QColor( 10, 17, 24 ) );
+		p.setPen( QPen( QColor( 46, 70, 92 ), 1.0 ) );
+		p.drawEllipse( center, outerR, outerR );
+		p.setBrush( QColor( 21, 35, 49 ) );
+		p.setPen( QPen( QColor( 32, 51, 68 ), 1.0 ) );
+		p.drawEllipse( center, faceR, faceR );
+
+		// value arc (min at 7:30, max at 4:30, clockwise sweep)
+		const QRectF arcRect( center.x() - arcR, center.y() - arcR,
+			arcR * 2.0, arcR * 2.0 );
+		p.setBrush( Qt::NoBrush );
+		p.setPen( QPen( QColor( 36, 54, 71 ), arcW, Qt::SolidLine, Qt::RoundCap ) );
+		p.drawArc( arcRect, 225 * 16, -270 * 16 );
+
+		const double endDeg = 135.0 + 270.0 * norm;
+		if( enabled && norm > 0.004 )
+		{
+			p.setPen( QPen( m_accent, arcW, Qt::SolidLine, Qt::RoundCap ) );
+			p.drawArc( arcRect, 225 * 16,
+				static_cast<int>( std::lround( -270.0 * norm * 16.0 ) ) );
+		}
+
+		// pointer + hub
+		const double rad = endDeg * 3.14159265358979323846 / 180.0;
+		const QPointF dir( std::cos( rad ), std::sin( rad ) );
+		const QColor pointerColor = enabled
+			? QColor( 232, 243, 255 ) : QColor( 122, 140, 158 );
+		p.setPen( QPen( pointerColor, std::max( 2.0, outerR * 0.135 ),
+			Qt::SolidLine, Qt::RoundCap ) );
+		p.drawLine( center + dir * ( outerR * 0.26 ),
+			center + dir * ( outerR * 0.71 ) );
+
+		const qreal hubR = std::max( 1.4, outerR * 0.115 );
+		p.setPen( QPen( pointerColor, 1.0 ) );
+		p.setBrush( QColor( 7, 12, 17 ) );
+		p.drawEllipse( center, hubR, hubR );
+	}
+
+private:
+	QColor m_accent;
+};
+
+
+// Compact zero-padded bank/patch number box (replaces the pink LCDs).
+class Sf2NumberBox : public QSpinBox
+{
+public:
+	explicit Sf2NumberBox( QWidget * _parent ) : QSpinBox( _parent )
+	{
+		setButtonSymbols( QAbstractSpinBox::NoButtons );
+		setAlignment( Qt::AlignCenter );
+		setFixedHeight( 26 );
+		setMinimumWidth( 54 );
+		setFocusPolicy( Qt::StrongFocus );
+	}
+
+protected:
+	QString textFromValue( int value ) const override
+	{
+		return QStringLiteral( "%1" ).arg( value, 3, 10, QLatin1Char( '0' ) );
+	}
+
+	int valueFromText( const QString & text ) const override
+	{
+		return text.trimmed().toInt();
+	}
+
+	QValidator::State validate( QString & input, int & ) const override
+	{
+		if( input.isEmpty() )
+		{
+			return QValidator::Intermediate;
+		}
+		for( const QChar & ch : input )
+		{
+			if( !ch.isDigit() )
+			{
+				return QValidator::Invalid;
+			}
+		}
+		return input.length() <= 3 ? QValidator::Acceptable : QValidator::Invalid;
+	}
+
+	void focusInEvent( QFocusEvent * _fe ) override
+	{
+		QSpinBox::focusInEvent( _fe );
+		QTimer::singleShot( 0, this, [this]() { selectAll(); } );
+	}
+
+	void mouseDoubleClickEvent( QMouseEvent * _me ) override
+	{
+		selectAll();
+		setFocus( Qt::MouseFocusReason );
+		_me->accept();
 	}
 };
 
 
-
 Sf2InstrumentView::Sf2InstrumentView( Instrument * _instrument, QWidget * _parent ) :
-	InstrumentViewFixedSize( _instrument, _parent )
+	InstrumentView( _instrument, _parent )
 {
-//	QVBoxLayout * vl = new QVBoxLayout( this );
-//	QHBoxLayout * hl = new QHBoxLayout();
+	setObjectName( "sf2View" );
+	setAttribute( Qt::WA_StyledBackground, true );
+	setMaximumSize( QSize( 10000, 10000 ) );
+	setMinimumSize( QSize( 404, 376 ) );
+	setStyleSheet( QString::fromUtf8( R"QSS(
+		QWidget#sf2View {
+			background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+				stop:0 #1e2c3c, stop:1 #0f1722);
+		}
+		QFrame#sf2Card, QFrame#sf2ReverbCard, QFrame#sf2ChorusCard {
+			background-color: #111c28;
+			border: 1px solid #273a4c;
+			border-radius: 10px;
+		}
+		QFrame#sf2Accent {
+			background-color: #3bb1ef;
+			border: none;
+			border-radius: 2px;
+		}
+		QLabel {
+			background: transparent;
+			color: #d1d8e4;
+		}
+		QLabel#sf2Title {
+			color: #f0f8ff;
+			font-size: 17px;
+			font-weight: bold;
+		}
+		QLabel#sf2Tag {
+			color: #6f93b0;
+			font-size: 10px;
+		}
+		QLabel#sf2Caption {
+			color: #6f93b0;
+			font-size: 9px;
+			font-weight: bold;
+		}
+		QLabel#sf2Value {
+			color: #edf6ff;
+			font-size: 13px;
+			font-weight: bold;
+		}
+		QLabel#sf2PatchName {
+			color: #8fd4ff;
+			font-size: 13px;
+			font-weight: bold;
+		}
+		QLabel#sf2SectionTitle {
+			color: #cfe6f7;
+			font-size: 10px;
+			font-weight: bold;
+		}
+		QLabel#sf2KnobLabel {
+			color: #9cb9d1;
+			font-size: 10px;
+		}
+		QLabel#sf2KnobLabel[off="true"] {
+			color: #68809a;
+		}
+		QLabel#sf2Hint {
+			color: #54708a;
+			font-size: 9px;
+		}
+		QPushButton#sf2Primary {
+			color: #f5fbff;
+			font-size: 10px;
+			font-weight: bold;
+			border: 1px solid #69cdfa;
+			border-radius: 5px;
+			padding: 0px 10px;
+			background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+				stop:0 #2ea0e4, stop:1 #1e78b8);
+		}
+		QPushButton#sf2Primary:hover {
+			background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+				stop:0 #3bb1ef, stop:1 #2488ca);
+		}
+		QPushButton#sf2Primary:pressed {
+			background: #1a6a9f;
+		}
+		QPushButton#sf2Primary:disabled {
+			color: #7f9ab0;
+			border-color: #2d4356;
+			background: #16222f;
+		}
+		QPushButton#sf2Secondary {
+			color: #bedff6;
+			font-size: 10px;
+			font-weight: bold;
+			border: 1px solid #2f4b63;
+			border-radius: 5px;
+			padding: 0px 10px;
+			background-color: #182938;
+		}
+		QPushButton#sf2Secondary:hover {
+			color: #eaf6ff;
+			border-color: #3f6a8a;
+			background-color: #1e3448;
+		}
+		QPushButton#sf2Secondary:pressed {
+			background-color: #132230;
+		}
+		QPushButton#sf2Secondary:disabled {
+			color: #5d7287;
+			border-color: #223446;
+			background-color: #131f2b;
+		}
+		QPushButton#sf2Toggle {
+			color: #7c94aa;
+			font-size: 9px;
+			font-weight: bold;
+			border: 1px solid #2c3f52;
+			border-radius: 11px;
+			padding: 0px;
+			background-color: #16222f;
+		}
+		QPushButton#sf2Toggle:hover {
+			color: #a9c8df;
+			border-color: #3f627f;
+		}
+		QPushButton#sf2Toggle:checked {
+			color: #ffffff;
+			border: 1px solid #78d6ff;
+			background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+				stop:0 #3bb1ef, stop:1 #2186c4);
+		}
+		QSpinBox#sf2Number {
+			background-color: #0a121a;
+			border: 1px solid #2a4359;
+			border-radius: 5px;
+			color: #7fd4ff;
+			font-size: 13px;
+			font-weight: bold;
+			padding: 0px 4px;
+			selection-background-color: #1b6ea3;
+			selection-color: #ffffff;
+		}
+		QSpinBox#sf2Number:focus {
+			border: 1px solid #3bb1ef;
+		}
+		QSpinBox#sf2Number::up-button, QSpinBox#sf2Number::down-button {
+			width: 0px;
+			height: 0px;
+			border: none;
+		}
+	)QSS" ) );
 
-	auto k = castModel<Sf2Instrument>();
+	const QColor accentBlue( 59, 177, 239 );
+	const QColor accentViolet( 167, 139, 250 );
 
-	connect(&k->m_bankNum, SIGNAL(dataChanged()), this, SLOT(updatePatchName()));
-	connect(&k->m_patchNum, SIGNAL(dataChanged()), this, SLOT(updatePatchName()));
+	auto * rootLayout = new QVBoxLayout( this );
+	rootLayout->setContentsMargins( 14, 12, 14, 10 );
+	rootLayout->setSpacing( 8 );
 
-	// File Button
-	m_fileDialogButton = new PixmapButton(this);
-	m_fileDialogButton->setCursor(Qt::PointingHandCursor);
-	m_fileDialogButton->setActiveGraphic(PLUGIN_NAME::getIconPixmap("fileselect_on"));
-	m_fileDialogButton->setInactiveGraphic(PLUGIN_NAME::getIconPixmap("fileselect_off"));
-	m_fileDialogButton->move(217, 107);
+	// --- Header -------------------------------------------------------------
+	auto * header = new QWidget( this );
+	auto * headerLayout = new QHBoxLayout( header );
+	headerLayout->setContentsMargins( 0, 0, 0, 0 );
+	headerLayout->setSpacing( 8 );
+	auto * accentBar = new QFrame( header );
+	accentBar->setObjectName( "sf2Accent" );
+	accentBar->setFixedSize( 4, 22 );
+	headerLayout->addWidget( accentBar, 0, Qt::AlignVCenter );
+	auto * titleLabel = new QLabel( tr( "SoundFont Player" ), header );
+	titleLabel->setObjectName( "sf2Title" );
+	headerLayout->addWidget( titleLabel, 0, Qt::AlignVCenter );
+	headerLayout->addStretch( 1 );
+	auto * tagLabel = new QLabel( QStringLiteral( "SF2  ·  SF3" ), header );
+	tagLabel->setObjectName( "sf2Tag" );
+	headerLayout->addWidget( tagLabel, 0, Qt::AlignVCenter );
+	rootLayout->addWidget( header );
 
-	connect(m_fileDialogButton, SIGNAL(clicked()), this, SLOT(showFileDialog()));
+	auto makeCaption = [this]( const QString & text, QWidget * parent ) {
+		auto * label = new QLabel( text, parent );
+		label->setObjectName( "sf2Caption" );
+		label->setAlignment( Qt::AlignLeft | Qt::AlignVCenter );
+		return label;
+	};
 
-	m_fileDialogButton->setToolTip(tr("Open SoundFont file"));
+	// --- SoundFont / patch card ---------------------------------------------
+	auto * infoCard = new QFrame( this );
+	infoCard->setObjectName( "sf2Card" );
+	infoCard->setFrameShape( QFrame::NoFrame );
+	auto * infoLayout = new QVBoxLayout( infoCard );
+	infoLayout->setContentsMargins( 12, 9, 12, 9 );
+	infoLayout->setSpacing( 6 );
 
-	// Patch Button
-	m_patchDialogButton = new PixmapButton(this);
-	m_patchDialogButton->setCursor(Qt::PointingHandCursor);
-	m_patchDialogButton->setActiveGraphic(PLUGIN_NAME::getIconPixmap("patches_on"));
-	m_patchDialogButton->setInactiveGraphic(PLUGIN_NAME::getIconPixmap("patches_off"));
-	m_patchDialogButton->setEnabled(false);
-	m_patchDialogButton->move(217, 125);
+	auto * fileRow = new QHBoxLayout();
+	fileRow->setContentsMargins( 0, 0, 0, 0 );
+	fileRow->setSpacing( 8 );
+	auto * fileCaption = makeCaption( tr( "SOUNDFONT" ), infoCard );
+	fileCaption->setFixedWidth( 74 );
+	fileRow->addWidget( fileCaption, 0, Qt::AlignVCenter );
+	m_filenameLabel = new QLabel( tr( "No SoundFont loaded" ), infoCard );
+	m_filenameLabel->setObjectName( "sf2Value" );
+	m_filenameLabel->setSizePolicy( QSizePolicy::Ignored, QSizePolicy::Preferred );
+	m_filenameLabel->setMinimumWidth( 0 );
+	fileRow->addWidget( m_filenameLabel, 1, Qt::AlignVCenter );
+	m_openButton = new QPushButton( tr( "Open…" ), infoCard );
+	m_openButton->setObjectName( "sf2Primary" );
+	m_openButton->setCursor( Qt::PointingHandCursor );
+	m_openButton->setFixedHeight( 26 );
+	m_openButton->setMinimumWidth( 64 );
+	m_openButton->setToolTip( tr( "Open SoundFont file" ) );
+	connect( m_openButton, &QPushButton::clicked, this, &Sf2InstrumentView::showFileDialog );
+	fileRow->addWidget( m_openButton, 0, Qt::AlignVCenter );
+	infoLayout->addLayout( fileRow );
 
-	connect(m_patchDialogButton, SIGNAL(clicked()), this, SLOT(showPatchDialog()));
+	auto * patchRow = new QHBoxLayout();
+	patchRow->setContentsMargins( 0, 0, 0, 0 );
+	patchRow->setSpacing( 8 );
+	auto * patchCaption = makeCaption( tr( "PATCH" ), infoCard );
+	patchCaption->setFixedWidth( 74 );
+	patchRow->addWidget( patchCaption, 0, Qt::AlignVCenter );
+	m_patchLabel = new QLabel( infoCard );
+	m_patchLabel->setObjectName( "sf2PatchName" );
+	m_patchLabel->setSizePolicy( QSizePolicy::Ignored, QSizePolicy::Preferred );
+	m_patchLabel->setMinimumWidth( 0 );
+	patchRow->addWidget( m_patchLabel, 1, Qt::AlignVCenter );
+	m_patchButton = new QPushButton( tr( "Choose…" ), infoCard );
+	m_patchButton->setObjectName( "sf2Secondary" );
+	m_patchButton->setCursor( Qt::PointingHandCursor );
+	m_patchButton->setFixedHeight( 26 );
+	m_patchButton->setMinimumWidth( 78 );
+	m_patchButton->setEnabled( false );
+	m_patchButton->setToolTip( tr( "Choose patch from the loaded SoundFont" ) );
+	connect( m_patchButton, &QPushButton::clicked, this, &Sf2InstrumentView::showPatchDialog );
+	patchRow->addWidget( m_patchButton, 0, Qt::AlignVCenter );
+	infoLayout->addLayout( patchRow );
 
-	m_patchDialogButton->setToolTip(tr("Choose patch"));
+	auto * numberRow = new QHBoxLayout();
+	numberRow->setContentsMargins( 0, 0, 0, 0 );
+	numberRow->setSpacing( 0 );
+	numberRow->addWidget( makeCaption( tr( "BANK" ), infoCard ), 0, Qt::AlignVCenter );
+	numberRow->addSpacing( 8 );
+	m_bankSpin = new Sf2NumberBox( infoCard );
+	m_bankSpin->setObjectName( "sf2Number" );
+	m_bankSpin->setRange( 0, 999 );
+	m_bankSpin->setToolTip( tr( "Bank number (0–999) — double-click to type" ) );
+	numberRow->addWidget( m_bankSpin, 0, Qt::AlignVCenter );
+	connect( m_bankSpin, QOverload<int>::of( &QSpinBox::valueChanged ), this,
+		[this]( int value ) { castModel<Sf2Instrument>()->m_bankNum.setValue( value ); } );
+	numberRow->addSpacing( 18 );
+	numberRow->addWidget( makeCaption( tr( "PATCH" ), infoCard ), 0, Qt::AlignVCenter );
+	numberRow->addSpacing( 8 );
+	m_patchSpin = new Sf2NumberBox( infoCard );
+	m_patchSpin->setObjectName( "sf2Number" );
+	m_patchSpin->setRange( 0, 127 );
+	m_patchSpin->setToolTip( tr( "Patch (program) number (0–127) — double-click to type" ) );
+	numberRow->addWidget( m_patchSpin, 0, Qt::AlignVCenter );
+	connect( m_patchSpin, QOverload<int>::of( &QSpinBox::valueChanged ), this,
+		[this]( int value ) { castModel<Sf2Instrument>()->m_patchNum.setValue( value ); } );
+	numberRow->addStretch( 1 );
+	numberRow->addWidget( makeCaption( tr( "GAIN" ), infoCard ), 0, Qt::AlignVCenter );
+	numberRow->addSpacing( 6 );
+	m_gainKnob = new Sf2Knob( infoCard, accentBlue, 34 );
+	m_gainKnob->setHintText( tr( "Gain:" ), "" );
+	m_gainKnob->setToolTip( tr( "Output gain" ) );
+	numberRow->addWidget( m_gainKnob, 0, Qt::AlignVCenter );
+	infoLayout->addLayout( numberRow );
+	rootLayout->addWidget( infoCard );
 
-	// LCDs
-	m_bankNumLcd = new LcdSpinBox(3, "21pink", this);
-	m_bankNumLcd->move(131, 62);
-//	m_bankNumLcd->addTextForValue( -1, "---" );
-//	m_bankNumLcd->setEnabled( false );
+	// --- Reverb + chorus cards ----------------------------------------------
+	auto * effectsRow = new QHBoxLayout();
+	effectsRow->setContentsMargins( 0, 0, 0, 0 );
+	effectsRow->setSpacing( 10 );
 
-	m_patchNumLcd = new LcdSpinBox( 3, "21pink", this );
-	m_patchNumLcd->move(190, 62);
-//	m_patchNumLcd->addTextForValue( -1, "---" );
-//	m_patchNumLcd->setEnabled( false );
+	auto makeKnobCell = [this]( Sf2Knob * knob, const QString & caption,
+			QVector<QLabel *> & labelList ) {
+		auto * cell = new QWidget( this );
+		auto * cellLayout = new QVBoxLayout( cell );
+		cellLayout->setContentsMargins( 0, 0, 0, 0 );
+		cellLayout->setSpacing( 3 );
+		cellLayout->setAlignment( Qt::AlignHCenter );
+		knob->setParent( cell );
+		cellLayout->addWidget( knob, 0, Qt::AlignHCenter );
+		auto * label = new QLabel( caption, cell );
+		label->setObjectName( "sf2KnobLabel" );
+		label->setProperty( "off", false );
+		label->setAlignment( Qt::AlignHCenter );
+		cellLayout->addWidget( label, 0, Qt::AlignHCenter );
+		labelList.push_back( label );
+		return cell;
+	};
 
-	/*hl->addWidget( m_fileDialogButton );
-	hl->addWidget( m_bankNumLcd );
-	hl->addWidget( m_patchNumLcd );
-	hl->addWidget( m_patchDialogButton );
+	auto buildEffectCard = [&]( const QString & titleText, const QString & cardObjectName,
+			QPushButton *& toggle, QVector<Knob *> & knobList,
+			QVector<QLabel *> & labelList, const QStringList & captions,
+			const QColor & accent, const QStringList & hints ) {
+		auto * card = new QFrame( this );
+		card->setObjectName( cardObjectName );
+		card->setFrameShape( QFrame::NoFrame );
+		auto * cardLayout = new QVBoxLayout( card );
+		cardLayout->setContentsMargins( 12, 10, 12, 12 );
+		cardLayout->setSpacing( 0 );
 
-	vl->addLayout( hl );*/
+		auto * cardHeader = new QHBoxLayout();
+		cardHeader->setContentsMargins( 2, 0, 2, 0 );
+		auto * sectionTitle = new QLabel( titleText, card );
+		sectionTitle->setObjectName( "sf2SectionTitle" );
+		cardHeader->addWidget( sectionTitle );
+		cardHeader->addStretch( 1 );
+		toggle = new QPushButton( tr( "OFF" ), card );
+		toggle->setObjectName( "sf2Toggle" );
+		toggle->setCheckable( true );
+		toggle->setCursor( Qt::PointingHandCursor );
+		toggle->setFixedSize( 46, 22 );
+		cardHeader->addWidget( toggle, 0, Qt::AlignVCenter );
+		cardLayout->addLayout( cardHeader );
+		cardLayout->addSpacing( 8 );
+		cardLayout->addStretch( 1 );
 
-	// Next row
+		auto * grid = new QGridLayout();
+		grid->setContentsMargins( 0, 0, 0, 0 );
+		grid->setHorizontalSpacing( 4 );
+		grid->setVerticalSpacing( 8 );
+		grid->setColumnStretch( 0, 1 );
+		grid->setColumnStretch( 1, 1 );
+		for( int i = 0; i < 4; ++i )
+		{
+			auto * knob = new Sf2Knob( card, accent, 46 );
+			knob->setHintText( hints.at( i ), "" );
+			knob->setToolTip( titleText + QStringLiteral( " — " ) + captions.at( i ) );
+			knobList.push_back( knob );
+			grid->addWidget( makeKnobCell( knob, captions.at( i ), labelList ),
+				i / 2, i % 2 );
+		}
+		cardLayout->addLayout( grid );
+		cardLayout->addStretch( 1 );
+		return card;
+	};
 
-	//hl = new QHBoxLayout();
+	auto * reverbCard = buildEffectCard( tr( "REVERB" ), QStringLiteral( "sf2ReverbCard" ),
+		m_reverbToggle, m_reverbKnobs, m_reverbLabels,
+		{ tr( "Room" ), tr( "Damping" ), tr( "Width" ), tr( "Level" ) },
+		accentBlue,
+		{ tr( "Room size:" ), tr( "Damping:" ), tr( "Width:" ), tr( "Level:" ) } );
+	m_reverbRoomSizeKnob = m_reverbKnobs.at( 0 );
+	m_reverbDampingKnob = m_reverbKnobs.at( 1 );
+	m_reverbWidthKnob = m_reverbKnobs.at( 2 );
+	m_reverbLevelKnob = m_reverbKnobs.at( 3 );
+	effectsRow->addWidget( reverbCard, 1 );
 
-	m_filenameLabel = new QLabel( this );
-	m_filenameLabel->setGeometry( 58, 109, 156, 11 );
-	m_patchLabel = new QLabel( this );
-	m_patchLabel->setGeometry( 58, 127, 156, 11 );
+	auto * chorusCard = buildEffectCard( tr( "CHORUS" ), QStringLiteral( "sf2ChorusCard" ),
+		m_chorusToggle, m_chorusKnobs, m_chorusLabels,
+		{ tr( "Voices" ), tr( "Level" ), tr( "Speed" ), tr( "Depth" ) },
+		accentViolet,
+		{ tr( "Voices:" ), tr( "Level:" ), tr( "Speed:" ), tr( "Depth:" ) } );
+	m_chorusNumKnob = m_chorusKnobs.at( 0 );
+	m_chorusLevelKnob = m_chorusKnobs.at( 1 );
+	m_chorusSpeedKnob = m_chorusKnobs.at( 2 );
+	m_chorusDepthKnob = m_chorusKnobs.at( 3 );
+	effectsRow->addWidget( chorusCard, 1 );
+	rootLayout->addLayout( effectsRow, 1 );
 
-	//hl->addWidget( m_filenameLabel );
-//	vl->addLayout( hl );
+	auto * footerHint = new QLabel( tr( "Drag a knob — double-click to type a value" ), this );
+	footerHint->setObjectName( "sf2Hint" );
+	footerHint->setAlignment( Qt::AlignHCenter );
+	rootLayout->addWidget( footerHint );
 
-	// Gain
-	m_gainKnob = new Sf2Knob( this );
-	m_gainKnob->setHintText( tr("Gain:"), "" );
-	m_gainKnob->move( 86, 55 );
-//	vl->addWidget( m_gainKnob );
-
-	// Reverb
-//	hl = new QHBoxLayout();
-
-
-	m_reverbButton = new PixmapButton( this );
-	m_reverbButton->setCheckable( true );
-	m_reverbButton->move( 14, 180 );
-	m_reverbButton->setActiveGraphic( PLUGIN_NAME::getIconPixmap( "reverb_on" ) );
-	m_reverbButton->setInactiveGraphic( PLUGIN_NAME::getIconPixmap( "reverb_off" ) );
-	m_reverbButton->setToolTip(tr("Apply reverb (if supported)"));
-
-
-	m_reverbRoomSizeKnob = new Sf2Knob( this );
-	m_reverbRoomSizeKnob->setHintText( tr("Room size:"), "" );
-	m_reverbRoomSizeKnob->move( 93, 160 );
-
-	m_reverbDampingKnob = new Sf2Knob( this );
-	m_reverbDampingKnob->setHintText( tr("Damping:"), "" );
-	m_reverbDampingKnob->move( 130, 160 );
-
-	m_reverbWidthKnob = new Sf2Knob( this );
-	m_reverbWidthKnob->setHintText( tr("Width:"), "" );
-	m_reverbWidthKnob->move( 167, 160 );
-
-	m_reverbLevelKnob = new Sf2Knob( this );
-	m_reverbLevelKnob->setHintText( tr("Level:"), "" );
-	m_reverbLevelKnob->move( 204, 160 );
-
-/*	hl->addWidget( m_reverbOnLed );
-	hl->addWidget( m_reverbRoomSizeKnob );
-	hl->addWidget( m_reverbDampingKnob );
-	hl->addWidget( m_reverbWidthKnob );
-	hl->addWidget( m_reverbLevelKnob );
-
-	vl->addLayout( hl );
-*/
-
-	// Chorus
-//	hl = new QHBoxLayout();
-
-	m_chorusButton = new PixmapButton( this );
-	m_chorusButton->setCheckable( true );
-	m_chorusButton->move( 14, 226 );
-	m_chorusButton->setActiveGraphic( PLUGIN_NAME::getIconPixmap( "chorus_on" ) );
-	m_chorusButton->setInactiveGraphic( PLUGIN_NAME::getIconPixmap( "chorus_off" ) );
-	m_chorusButton->setToolTip(tr("Apply chorus (if supported)"));
-
-	m_chorusNumKnob = new Sf2Knob( this );
-	m_chorusNumKnob->setHintText( tr("Voices:"), "" );
-	m_chorusNumKnob->move( 93, 206 );
-
-	m_chorusLevelKnob = new Sf2Knob( this );
-	m_chorusLevelKnob->setHintText( tr("Level:"), "" );
-	m_chorusLevelKnob->move( 130 , 206 );
-
-	m_chorusSpeedKnob = new Sf2Knob( this );
-	m_chorusSpeedKnob->setHintText( tr("Speed:"), "" );
-	m_chorusSpeedKnob->move( 167 , 206 );
-
-	m_chorusDepthKnob = new Sf2Knob( this );
-	m_chorusDepthKnob->setHintText( tr("Depth:"), "" );
-	m_chorusDepthKnob->move( 204 , 206 );
-/*
-	hl->addWidget( m_chorusOnLed );
-	hl->addWidget( m_chorusNumKnob);
-	hl->addWidget( m_chorusLevelKnob);
-	hl->addWidget( m_chorusSpeedKnob);
-	hl->addWidget( m_chorusDepthKnob);
-
-	vl->addLayout( hl );
-*/
-	setAutoFillBackground( true );
-	QPalette pal;
-	pal.setBrush( backgroundRole(), PLUGIN_NAME::getIconPixmap( "artwork" ) );
-	setPalette( pal );
+	// Toggle clicks write the BoolModels; model updates sync the UI.
+	connect( m_reverbToggle, &QPushButton::clicked, this,
+		[this]( bool checked ) { castModel<Sf2Instrument>()->m_reverbOn.setValue( checked ); } );
+	connect( m_chorusToggle, &QPushButton::clicked, this,
+		[this]( bool checked ) { castModel<Sf2Instrument>()->m_chorusOn.setValue( checked ); } );
 
 	updateFilename();
 }
 
 
+QSize Sf2InstrumentView::sizeHint() const
+{
+	return QSize( 420, 392 );
+}
+
+
+QSize Sf2InstrumentView::minimumSizeHint() const
+{
+	return QSize( 404, 376 );
+}
+
+
+void Sf2InstrumentView::resizeEvent( QResizeEvent * _re )
+{
+	InstrumentView::resizeEvent( _re );
+	if( m_filenameLabel && m_patchLabel )
+	{
+		updateFilename();
+	}
+}
+
+
+void Sf2InstrumentView::applyEffectState( QPushButton * toggle, bool on,
+		const QVector<Knob *> & knobs, const QVector<QLabel *> & labels )
+{
+	{
+		const QSignalBlocker blocker( toggle );
+		toggle->setChecked( on );
+	}
+	const QString toggleText = on ? tr( "ON" ) : tr( "OFF" );
+	if( toggle->text() != toggleText )
+	{
+		toggle->setText( toggleText );
+	}
+	for( Knob * knob : knobs )
+	{
+		if( knob->isEnabled() != on )
+		{
+			knob->setEnabled( on );
+		}
+	}
+	for( QLabel * label : labels )
+	{
+		if( label->property( "off" ).toBool() == !on )
+		{
+			continue;
+		}
+		label->setProperty( "off", !on );
+		label->style()->unpolish( label );
+		label->style()->polish( label );
+		label->update();
+	}
+}
+
+
+void Sf2InstrumentView::syncReverbUi()
+{
+	auto * k = castModel<Sf2Instrument>();
+	applyEffectState( m_reverbToggle, k->m_reverbOn.value(), m_reverbKnobs, m_reverbLabels );
+}
+
+
+void Sf2InstrumentView::syncChorusUi()
+{
+	auto * k = castModel<Sf2Instrument>();
+	applyEffectState( m_chorusToggle, k->m_chorusOn.value(), m_chorusKnobs, m_chorusLabels );
+}
+
+
+void Sf2InstrumentView::syncBankPatchUi()
+{
+	auto * k = castModel<Sf2Instrument>();
+	{
+		const QSignalBlocker bankBlocker( m_bankSpin );
+		const QSignalBlocker patchBlocker( m_patchSpin );
+		m_bankSpin->setValue( k->m_bankNum.value() );
+		m_patchSpin->setValue( k->m_patchNum.value() );
+	}
+	updatePatchName();
+}
 
 
 void Sf2InstrumentView::modelChanged()
 {
-	auto k = castModel<Sf2Instrument>();
-	m_bankNumLcd->setModel( &k->m_bankNum );
-	m_patchNumLcd->setModel( &k->m_patchNum );
+	auto * k = castModel<Sf2Instrument>();
 
 	m_gainKnob->setModel( &k->m_gain );
 
-	m_reverbButton->setModel( &k->m_reverbOn );
 	m_reverbRoomSizeKnob->setModel( &k->m_reverbRoomSize );
 	m_reverbDampingKnob->setModel( &k->m_reverbDamping );
 	m_reverbWidthKnob->setModel( &k->m_reverbWidth );
 	m_reverbLevelKnob->setModel( &k->m_reverbLevel );
 
-	m_chorusButton->setModel( &k->m_chorusOn );
 	m_chorusNumKnob->setModel( &k->m_chorusNum );
 	m_chorusLevelKnob->setModel( &k->m_chorusLevel );
 	m_chorusSpeedKnob->setModel( &k->m_chorusSpeed );
 	m_chorusDepthKnob->setModel( &k->m_chorusDepth );
 
+	connect( &k->m_bankNum, &Model::dataChanged, this,
+		&Sf2InstrumentView::syncBankPatchUi, Qt::UniqueConnection );
+	connect( &k->m_patchNum, &Model::dataChanged, this,
+		&Sf2InstrumentView::syncBankPatchUi, Qt::UniqueConnection );
+	connect( &k->m_reverbOn, &Model::dataChanged, this,
+		&Sf2InstrumentView::syncReverbUi, Qt::UniqueConnection );
+	connect( &k->m_chorusOn, &Model::dataChanged, this,
+		&Sf2InstrumentView::syncChorusUi, Qt::UniqueConnection );
 
-	connect( k, SIGNAL( fileChanged() ), this, SLOT( updateFilename() ) );
+	connect( k, &Sf2Instrument::fileChanged, this, &Sf2InstrumentView::updateFilename );
+	connect( k, &Sf2Instrument::fileLoading, this, &Sf2InstrumentView::invalidateFile );
 
-	connect( k, SIGNAL( fileLoading() ), this, SLOT( invalidateFile() ) );
-
+	syncBankPatchUi();
+	syncReverbUi();
+	syncChorusUi();
 	updateFilename();
 }
 
 
-
-
 void Sf2InstrumentView::updateFilename()
 {
-	auto i = castModel<Sf2Instrument>();
-	QFontMetrics fm( m_filenameLabel->font() );
-	QString file = i->m_filename.endsWith( ".sf2", Qt::CaseInsensitive ) ?
-			i->m_filename.left( i->m_filename.length() - 4 ) :
-			i->m_filename;
-	m_filenameLabel->setText( fm.elidedText( file, Qt::ElideLeft, m_filenameLabel->width() ) );
-			//		i->m_filename + "\nPatch: TODO" );
+	if( !m_filenameLabel )
+	{
+		return;
+	}
+	auto * i = castModel<Sf2Instrument>();
+	QString file = i->m_filename;
+	QString display = file;
+	if( display.endsWith( ".sf2", Qt::CaseInsensitive ) ||
+			display.endsWith( ".sf3", Qt::CaseInsensitive ) )
+	{
+		display.chop( 4 );
+	}
+	if( display.isEmpty() )
+	{
+		display = tr( "No SoundFont loaded" );
+	}
+	const QFontMetrics fm( m_filenameLabel->font() );
+	const int availableWidth = std::max( 40, m_filenameLabel->width() );
+	m_filenameLabel->setText( fm.elidedText( display, Qt::ElideMiddle, availableWidth ) );
+	m_filenameLabel->setToolTip( file.isEmpty()
+			? tr( "No SoundFont file loaded — click Open…" )
+			: PathUtil::toAbsolute( file ) );
 
-	m_patchDialogButton->setEnabled( !i->m_filename.isEmpty() );
+	const bool hasFile = !i->m_filename.isEmpty();
+	if( m_patchButton )
+	{
+		m_patchButton->setEnabled( hasFile );
+	}
 
-	updatePatchName();
-
+	if( m_patchLabel )
+	{
+		updatePatchName();
+	}
 	update();
 }
-
-
 
 
 void Sf2InstrumentView::updatePatchName()
 {
-	auto i = castModel<Sf2Instrument>();
-	QFontMetrics fm( font() );
+	if( !m_patchLabel )
+	{
+		return;
+	}
+	auto * i = castModel<Sf2Instrument>();
 	QString patch = i->getCurrentPatchName();
-	m_patchLabel->setText( fm.elidedText( patch, Qt::ElideLeft, m_patchLabel->width() ) );
-
-
+	if( patch.isEmpty() )
+	{
+		patch = tr( "No patch loaded" );
+	}
+	const QFontMetrics fm( m_patchLabel->font() );
+	const int availableWidth = std::max( 40, m_patchLabel->width() );
+	m_patchLabel->setText( fm.elidedText( patch, Qt::ElideMiddle, availableWidth ) );
 	update();
 }
 
 
-
-
 void Sf2InstrumentView::invalidateFile()
 {
-	m_patchDialogButton->setEnabled( false );
+	m_patchButton->setEnabled( false );
 }
-
-
 
 
 void Sf2InstrumentView::showFileDialog()
@@ -1201,7 +1677,7 @@ void Sf2InstrumentView::showFileDialog()
 		ofd.setDirectory( ConfigManager::inst()->sf2Dir() );
 	}
 
-	m_fileDialogButton->setEnabled( false );
+	m_openButton->setEnabled( false );
 
 	if( ofd.exec() == QDialog::Accepted && !ofd.selectedFiles().isEmpty() )
 	{
@@ -1213,10 +1689,8 @@ void Sf2InstrumentView::showFileDialog()
 		}
 	}
 
-	m_fileDialogButton->setEnabled( true );
+	m_openButton->setEnabled( true );
 }
-
-
 
 
 void Sf2InstrumentView::showPatchDialog()
@@ -1228,10 +1702,12 @@ void Sf2InstrumentView::showPatchDialog()
 	pd.setup( k->m_synth, 1, k->instrumentTrack()->name(), &k->m_bankNum, &k->m_patchNum, m_patchLabel );
 
 	pd.exec();
+	updatePatchName();
 }
 
 
 } // namespace gui
+
 
 extern "C"
 {

@@ -104,7 +104,7 @@ PatchesDialog::PatchesDialog( QWidget *pParent, Qt::WindowFlags wflags )
 	m_progListView->setSortingEnabled(true);
 	m_progListView->sortByColumn(0, Qt::AscendingOrder); // Initial sort by column 0 (Name)
 
-	constexpr int RowHeight = 18;
+	constexpr int RowHeight = 24;
 	auto progVHeader = m_progListView->verticalHeader();
 	progVHeader->setSectionResizeMode(QHeaderView::Fixed);
 	progVHeader->setMinimumSectionSize(RowHeight);
@@ -168,7 +168,7 @@ void PatchesDialog::setup ( fluid_synth_t * pSynth, int iChan,
 	m_patchLabel =  _patchLabel;
 
 	// Set the proper caption...
-	setWindowTitle( _chanName + " - Soundfont patches" );
+	setWindowTitle( tr( "SoundFont Patches — %1" ).arg( _chanName ) );
 
 	// set m_pSynth to NULL so we don't trigger any progChanged events
 	m_pSynth = nullptr;

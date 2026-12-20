@@ -40,6 +40,9 @@
 #include "SampleFrame.h"
 
 class QLabel;
+class QPushButton;
+class QResizeEvent;
+class QSpinBox;
 
 namespace lmms
 {
@@ -51,7 +54,6 @@ class NotePlayHandle;
 namespace gui
 {
 class Knob;
-class PixmapButton;
 class Sf2InstrumentView;
 class PatchesDialog;
 } // namespace gui
@@ -171,41 +173,55 @@ namespace gui
 {
 
 
-class Sf2InstrumentView : public InstrumentViewFixedSize
+class Sf2InstrumentView : public InstrumentView
 {
 	Q_OBJECT
 public:
-	Sf2InstrumentView( Instrument * _instrument,
+	explicit Sf2InstrumentView( Instrument * _instrument,
 					QWidget * _parent );
 	~Sf2InstrumentView() override = default;
 
+	bool isResizable() const override { return true; }
+	QSize sizeHint() const override;
+	QSize minimumSizeHint() const override;
+
+protected:
+	void resizeEvent( QResizeEvent * _re ) override;
+
 private:
 	void modelChanged() override;
+	void syncBankPatchUi();
+	void syncReverbUi();
+	void syncChorusUi();
+	void applyEffectState( QPushButton * toggle, bool on,
+			const QVector<Knob *> & knobs, const QVector<QLabel *> & labels );
 
-	PixmapButton * m_fileDialogButton;
-	PixmapButton * m_patchDialogButton;
+	QPushButton * m_openButton = nullptr;
+	QPushButton * m_patchButton = nullptr;
 
-	LcdSpinBox * m_bankNumLcd;
-	LcdSpinBox * m_patchNumLcd;
+	QSpinBox * m_bankSpin = nullptr;
+	QSpinBox * m_patchSpin = nullptr;
 
-	QLabel * m_filenameLabel;
-	QLabel * m_patchLabel;
+	QLabel * m_filenameLabel = nullptr;
+	QLabel * m_patchLabel = nullptr;
 
-	Knob	* m_gainKnob;
+	Knob * m_gainKnob = nullptr;
 
-	PixmapButton * m_reverbButton;
-	Knob	* m_reverbRoomSizeKnob;
-	Knob	* m_reverbDampingKnob;
-	Knob	* m_reverbWidthKnob;
-	Knob	* m_reverbLevelKnob;
+	QPushButton * m_reverbToggle = nullptr;
+	QVector<Knob *> m_reverbKnobs;
+	QVector<QLabel *> m_reverbLabels;
+	Knob * m_reverbRoomSizeKnob = nullptr;
+	Knob * m_reverbDampingKnob = nullptr;
+	Knob * m_reverbWidthKnob = nullptr;
+	Knob * m_reverbLevelKnob = nullptr;
 
-	PixmapButton * m_chorusButton;
-	Knob * m_chorusNumKnob;
-	Knob * m_chorusLevelKnob;
-	Knob * m_chorusSpeedKnob;
-	Knob * m_chorusDepthKnob;
-
-	static PatchesDialog * s_patchDialog;
+	QPushButton * m_chorusToggle = nullptr;
+	QVector<Knob *> m_chorusKnobs;
+	QVector<QLabel *> m_chorusLabels;
+	Knob * m_chorusNumKnob = nullptr;
+	Knob * m_chorusLevelKnob = nullptr;
+	Knob * m_chorusSpeedKnob = nullptr;
+	Knob * m_chorusDepthKnob = nullptr;
 
 protected slots:
 	void invalidateFile();
