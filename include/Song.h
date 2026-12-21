@@ -309,6 +309,8 @@ public:
 	}
 
 	void exportProjectMidi(QString const & exportFileName) const;
+	bool exportProjectUstx(QString const & exportFileName, QString* errorMessage = nullptr);
+	bool exportProjectVsqx(QString const & exportFileName, QString* errorMessage = nullptr);
 
 	inline void setLoadOnLaunch(bool value) { m_loadOnLaunch = value; }
 	SaveOptions &getSaveOptions() {

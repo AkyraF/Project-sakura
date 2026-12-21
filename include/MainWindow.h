@@ -180,6 +180,9 @@ public slots:
 
 private slots:
 	void onExportProjectMidi();
+	void onExportProjectUstx();
+	void onExportProjectVsqx();
+	void exportSingingProject(bool ustx);
 
 protected:
 	void closeEvent( QCloseEvent * _ce ) override;

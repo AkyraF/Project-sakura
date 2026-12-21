@@ -83,6 +83,8 @@ set(LMMS_SRCS
 	core/TimePos.cpp
 	core/ToolPlugin.cpp
 	core/Track.cpp
+	core/UstxExport.cpp
+	core/VocaloidExport.cpp
 	core/TrackContainer.cpp
 	core/UpgradeExtendedNoteRange.h
 	core/UpgradeExtendedNoteRange.cpp

@@ -332,6 +332,12 @@ void MainWindow::finalize()
 	addAction(project_menu, "midi_file", tr("Export &MIDI..."),
 		keySequence(Qt::CTRL, Qt::Key_M), &MainWindow::onExportProjectMidi);
 
+	addAction(project_menu, "midi_file", tr("Export &USTX..."),
+		QKeySequence(), &MainWindow::onExportProjectUstx);
+
+	addAction(project_menu, "midi_file", tr("Export &VSQX..."),
+		QKeySequence(), &MainWindow::onExportProjectVsqx);
+
 	project_menu->addSeparator();
 
 	project_menu->addAction(embed::getIconPixmap("exit"), tr("&Quit"),
@@ -1559,6 +1565,72 @@ void MainWindow::onExportProjectMidi()
 		if (!export_filename.endsWith(suffix)) export_filename += suffix;
 
 		Engine::getSong()->exportProjectMidi(export_filename);
+	}
+}
+
+void MainWindow::onExportProjectUstx()
+{
+	exportSingingProject(true);
+}
+
+void MainWindow::onExportProjectVsqx()
+{
+	exportSingingProject(false);
+}
+
+void MainWindow::exportSingingProject(bool ustx)
+{
+	FileDialog efd(this);
+	efd.setFileMode(FileDialog::AnyFile);
+	efd.setAcceptMode(FileDialog::AcceptSave);
+
+	const QString suffix = ustx ? QStringLiteral("ustx") : QStringLiteral("vsqx");
+	efd.setNameFilters({ustx ? tr("OpenUtau Project (*.ustx)") : tr("VOCALOID4 Project (*.vsqx)")});
+
+	QString base_filename;
+	const QString& projectFileName = Engine::getSong()->projectFileName();
+	if (!projectFileName.isEmpty())
+	{
+		efd.setDirectory(QFileInfo(projectFileName).absolutePath());
+		base_filename = QFileInfo(projectFileName).completeBaseName();
+	}
+	else
+	{
+		efd.setDirectory(ConfigManager::inst()->userProjectsDir());
+		base_filename = tr("untitled");
+	}
+	efd.selectFile(base_filename + "." + suffix);
+	efd.setDefaultSuffix(suffix);
+	efd.setWindowTitle(ustx ? tr("Select file for USTX export...") : tr("Select file for VSQX export..."));
+
+	if (efd.exec() != QDialog::Accepted || efd.selectedFiles().isEmpty() || efd.selectedFiles()[0].isEmpty())
+	{
+		return;
+	}
+
+	QString export_filename = efd.selectedFiles()[0];
+	const QString dotSuffix = QStringLiteral(".") + suffix;
+	if (!export_filename.endsWith(dotSuffix, Qt::CaseInsensitive))
+	{
+		export_filename += dotSuffix;
+	}
+
+	QString error;
+	const bool ok = ustx
+			? Engine::getSong()->exportProjectUstx(export_filename, &error)
+			: Engine::getSong()->exportProjectVsqx(export_filename, &error);
+	if (!ok)
+	{
+		QMessageBox::warning(this,
+				ustx ? tr("USTX export") : tr("VSQX export"),
+				error.isEmpty() ? tr("Export failed.") : error);
+	}
+	else
+	{
+		TextFloat::displayMessage(
+				ustx ? tr("USTX export") : tr("VSQX export"),
+				tr("Exported to %1").arg(export_filename),
+				embed::getIconPixmap("project_export"), 4000);
 	}
 }
 

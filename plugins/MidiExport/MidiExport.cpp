@@ -23,21 +23,33 @@
  *
  */
 
-
-
 #include "MidiExport.h"
 
-#include "TrackContainer.h"
+#include <QByteArray>
+#include <QDomElement>
+#include <QFile>
+
+#include <algorithm>
+#include <array>
+#include <climits>
+#include <cmath>
+#include <limits>
+#include <utility>
+#include <vector>
+
 #include "DataFile.h"
+#include "Engine.h"
 #include "InstrumentTrack.h"
 #include "LocaleHelper.h"
-#include "PatternTrack.h"
+#include "MeterModel.h"
+#include "Note.h"
+#include "Song.h"
+#include "TrackContainer.h"
 
 #include "plugin_export.h"
 
 namespace lmms
 {
-
 
 extern "C"
 {
@@ -60,6 +72,290 @@ Plugin::Descriptor PLUGIN_EXPORT midiexport_plugin_descriptor =
 }
 
 
+namespace
+{
+
+constexpr int kMidiTicksPerBeat = 128;
+
+struct ExportNote
+{
+	int time = 0;
+	int duration = 0;
+	int pitch = 60;
+	int velocity = 100;
+	Note::Type type = Note::Type::Regular;
+
+	bool operator<(const ExportNote& other) const
+	{
+		return time < other.time;
+	}
+};
+
+struct ExportTrack
+{
+	QString name;
+	std::vector<ExportNote> notes;
+};
+
+// A track has to be audible and actually contain notes to be worth exporting.
+bool isActiveTrack(const Track* track)
+{
+	return track != nullptr && !track->isMuted();
+}
+
+void processPatternNotes(std::vector<ExportNote>& notes, int cutPos)
+{
+	std::sort(notes.begin(), notes.end());
+	int cur = INT_MAX;
+	int next = INT_MAX;
+	for (auto it = notes.rbegin(); it != notes.rend(); ++it)
+	{
+		if (it->time < cur)
+		{
+			next = cur;
+			cur = it->time;
+		}
+		if (it->type == Note::Type::Step)
+		{
+			it->duration = std::min({MidiExport::DefaultBeatLength, next - cur, cutPos - it->time});
+		}
+	}
+}
+
+void appendMidiClipNotes(std::vector<ExportNote>& out, const QDomNode& clipNode,
+			int basePitch, double baseVolume, int baseTime, bool processStepDurations = true)
+{
+	const QDomElement clip = clipNode.toElement();
+	if (clip.attribute("muted", "0").toInt() != 0)
+	{
+		return;
+	}
+
+	std::vector<ExportNote> clipNotes;
+	for (QDomNode child = clip.firstChild(); !child.isNull(); child = child.nextSibling())
+	{
+		if (!child.isElement() || child.nodeName() != "note")
+		{
+			continue;
+		}
+		const QDomElement note = child.toElement();
+		const int len = note.attribute("len", "0").toInt();
+		if (len <= 0)
+		{
+			continue;
+		}
+		ExportNote n;
+		n.pitch = std::clamp(note.attribute("key", "0").toInt() + basePitch, 0, 127);
+		const double velocity = baseVolume *
+				LocaleHelper::toDouble(note.attribute("vol", "100")) * (127.0 / 200.0);
+		n.velocity = std::clamp(static_cast<int>(std::lround(velocity)), 0, 127);
+		if (n.velocity <= 0)
+		{
+			continue;
+		}
+		n.time = baseTime + note.attribute("pos", "0").toInt();
+		n.duration = len;
+		n.type = static_cast<Note::Type>(note.attribute("type", "0").toInt());
+		clipNotes.push_back(n);
+	}
+
+	if (processStepDurations)
+	{
+		processPatternNotes(clipNotes, INT_MAX);
+	}
+	out.insert(out.end(), clipNotes.begin(), clipNotes.end());
+}
+
+void writePatternClip(std::vector<ExportNote>& src, std::vector<ExportNote>& dst,
+			int len, int base, int start, int end)
+{
+	if (start >= end || len <= 0)
+	{
+		return;
+	}
+	start -= base;
+	end -= base;
+	std::sort(src.begin(), src.end());
+	for (const auto& srcNote : src)
+	{
+		const int first = srcNote.time + static_cast<int>(
+				std::ceil(static_cast<double>(start - srcNote.time) / len)) * len;
+		for (int time = first; time < end; time += len)
+		{
+			ExportNote note = srcNote;
+			note.time = base + time;
+			dst.push_back(note);
+		}
+	}
+}
+
+bool readTrackInstrumentSettings(const QDomElement& element, int masterPitch,
+			int& basePitch, double& baseVolume)
+{
+	basePitch = 0;
+	baseVolume = 1.0;
+	for (QDomNode n = element.firstChild(); !n.isNull(); n = n.nextSibling())
+	{
+		if (n.nodeName() == "instrumenttrack")
+		{
+			const QDomElement it = n.toElement();
+			basePitch = 69 - it.attribute("basenote", "69").toInt();
+			if (it.attribute("usemasterpitch", "1").toInt())
+			{
+				basePitch += masterPitch;
+			}
+			const QString volume = it.hasAttribute("vol")
+					? it.attribute("vol")
+					: it.attribute("volume", "100");
+			baseVolume = LocaleHelper::toDouble(volume) / 100.0;
+			return true;
+		}
+	}
+	return false;
+}
+
+void appendVarLen(QByteArray& out, uint32_t value)
+{
+	uint8_t bytes[5];
+	int count = 0;
+	bytes[count++] = static_cast<uint8_t>(value & 0x7F);
+	while ((value >>= 7) != 0)
+	{
+		bytes[count++] = static_cast<uint8_t>((value & 0x7F) | 0x80);
+	}
+	for (int i = count - 1; i >= 0; --i)
+	{
+		out.append(static_cast<char>(bytes[i]));
+	}
+}
+
+void appendU16(QByteArray& out, uint16_t value)
+{
+	out.append(static_cast<char>((value >> 8) & 0xFF));
+	out.append(static_cast<char>(value & 0xFF));
+}
+
+void appendU32(QByteArray& out, uint32_t value)
+{
+	out.append(static_cast<char>((value >> 24) & 0xFF));
+	out.append(static_cast<char>((value >> 16) & 0xFF));
+	out.append(static_cast<char>((value >> 8) & 0xFF));
+	out.append(static_cast<char>(value & 0xFF));
+}
+
+struct MidiEvent
+{
+	int tick = 0;
+	int priority = 0;
+	uint32_t order = 0;
+	QByteArray data;
+};
+
+void addMetaEvent(std::vector<MidiEvent>& events, int tick, int priority,
+			uint32_t order, uint8_t type, const QByteArray& payload)
+{
+	MidiEvent ev;
+	ev.tick = tick;
+	ev.priority = priority;
+	ev.order = order;
+	ev.data.append(static_cast<char>(0xFF));
+	ev.data.append(static_cast<char>(type));
+	appendVarLen(ev.data, static_cast<uint32_t>(payload.size()));
+	ev.data.append(payload);
+	events.push_back(std::move(ev));
+}
+
+QByteArray buildTrackChunk(const ExportTrack& track, int channel, bool includeMeta,
+			int tempo, int timeSigNumerator, int timeSigDenominator)
+{
+	std::vector<MidiEvent> events;
+	uint32_t order = 0;
+
+	if (!track.name.isEmpty())
+	{
+		addMetaEvent(events, 0, 0, order++, 0x03, track.name.toUtf8());
+	}
+
+	if (includeMeta)
+	{
+		const uint32_t microseconds = tempo > 0
+				? static_cast<uint32_t>(std::lround(60000000.0 / tempo))
+				: 500000;
+		QByteArray tempoPayload;
+		tempoPayload.append(static_cast<char>((microseconds >> 16) & 0xFF));
+		tempoPayload.append(static_cast<char>((microseconds >> 8) & 0xFF));
+		tempoPayload.append(static_cast<char>(microseconds & 0xFF));
+		addMetaEvent(events, 0, 1, order++, 0x51, tempoPayload);
+
+		int denominator = std::max(1, timeSigDenominator);
+		uint8_t denominatorPow = 0;
+		while ((1 << denominatorPow) < denominator && denominatorPow < 7)
+		{
+			++denominatorPow;
+		}
+		QByteArray timeSigPayload;
+		timeSigPayload.append(static_cast<char>(std::clamp(timeSigNumerator, 1, 255)));
+		timeSigPayload.append(static_cast<char>(denominatorPow));
+		timeSigPayload.append(static_cast<char>(24));
+		timeSigPayload.append(static_cast<char>(8));
+		addMetaEvent(events, 0, 1, order++, 0x58, timeSigPayload);
+	}
+
+	for (const auto& note : track.notes)
+	{
+		const int startTick = std::max(0, note.time);
+		const int endTick = startTick + std::max(1, note.duration);
+		const uint8_t pitch = static_cast<uint8_t>(std::clamp(note.pitch, 0, 127));
+		const uint8_t velocity = static_cast<uint8_t>(std::clamp(note.velocity, 1, 127));
+
+		MidiEvent on;
+		on.tick = startTick;
+		on.priority = 3; // after note-offs at the same tick
+		on.order = order++;
+		on.data.append(static_cast<char>(0x90 | channel));
+		on.data.append(static_cast<char>(pitch));
+		on.data.append(static_cast<char>(velocity));
+		events.push_back(std::move(on));
+
+		MidiEvent off;
+		off.tick = endTick;
+		off.priority = 2;
+		off.order = order++;
+		off.data.append(static_cast<char>(0x80 | channel));
+		off.data.append(static_cast<char>(pitch));
+		off.data.append(static_cast<char>(64));
+		events.push_back(std::move(off));
+	}
+
+	std::sort(events.begin(), events.end(), [](const MidiEvent& a, const MidiEvent& b) {
+		if (a.tick != b.tick) { return a.tick < b.tick; }
+		if (a.priority != b.priority) { return a.priority < b.priority; }
+		return a.order < b.order;
+	});
+
+	QByteArray body;
+	int lastTick = 0;
+	for (const auto& ev : events)
+	{
+		appendVarLen(body, static_cast<uint32_t>(std::max(0, ev.tick - lastTick)));
+		body.append(ev.data);
+		lastTick = ev.tick;
+	}
+	appendVarLen(body, 0);
+	body.append(static_cast<char>(0xFF));
+	body.append(static_cast<char>(0x2F));
+	body.append(static_cast<char>(0x00));
+
+	QByteArray chunk;
+	chunk.append("MTrk", 4);
+	appendU32(chunk, static_cast<uint32_t>(body.size()));
+	chunk.append(body);
+	return chunk;
+}
+
+} // namespace
+
+
 MidiExport::MidiExport() : ExportFilter( &midiexport_plugin_descriptor)
 {
 }
@@ -71,268 +367,196 @@ bool MidiExport::tryExport(const TrackContainer::TrackList &tracks,
 			const TrackContainer::TrackList &patternStoreTracks,
 			int tempo, int masterPitch, const QString &filename)
 {
-	QFile f(filename);
-	f.open(QIODevice::WriteOnly);
-	QDataStream midiout(&f);
+	std::vector<ExportTrack> exportTracks;
 
-	QDomElement element;
-
-
-	int nTracks = 0;
-	auto buffer = std::array<uint8_t, BUFFER_SIZE>{};
-
-	for (const Track* track : tracks) if (track->type() == Track::Type::Instrument) nTracks++;
-	for (const Track* track : patternStoreTracks) if (track->type() == Track::Type::Instrument) nTracks++;
-
-	// midi header
-	MidiFile::MIDIHeader header(nTracks);
-	uint32_t size = header.writeToBuffer(buffer.data());
-	midiout.writeRawData((char *)buffer.data(), size);
-
-	std::vector<std::vector<std::pair<int,int>>> plists;
-
-	// midi tracks
+	// Pattern track clip ranges, aligned with the pattern columns used by
+	// the pattern store instrument tracks. Muted pattern tracks contribute
+	// an empty range list so the columns stay aligned.
+	std::vector<std::vector<std::pair<int, int>>> plists;
+	bool anyActivePattern = false;
 	for (Track* track : tracks)
 	{
-		DataFile dataFile(DataFile::Type::SongProject);
-		MTrack mtrack;
-
-		if (track->type() == Track::Type::Instrument)
+		if (track == nullptr || track->type() != Track::Type::Pattern)
 		{
-
-			mtrack.addName(track->name().toStdString(), 0);
-			//mtrack.addProgramChange(0, 0);
-			mtrack.addTempo(tempo, 0);
-
-			auto instTrack = dynamic_cast<InstrumentTrack *>(track);
-			element = instTrack->saveState(dataFile, dataFile.content());
-
-			int base_pitch = 0;
-			double base_volume = 1.0;
-			int base_time = 0;
-
-			MidiNoteVector midiClip;
-
-			for (QDomNode n = element.firstChild(); !n.isNull(); n = n.nextSibling())
-			{
-
-				if (n.nodeName() == "instrumenttrack")
-				{
-					QDomElement it = n.toElement();
-					base_pitch = (69 - it.attribute("basenote", "69").toInt());
-					if (it.attribute("usemasterpitch", "1").toInt())
-					{
-						base_pitch += masterPitch;
-					}
-					base_volume = LocaleHelper::toDouble(it.attribute("volume", "100"))/100.0;
-				}
-
-				if (n.nodeName() == "midiclip")
-				{
-					base_time = n.toElement().attribute("pos", "0").toInt();
-					writeMidiClip(midiClip, n, base_pitch, base_volume, base_time);
-				}
-
-			}
-			processPatternNotes(midiClip, INT_MAX);
-			writeMidiClipToTrack(mtrack, midiClip);
-			size = mtrack.writeToBuffer(buffer.data());
-			midiout.writeRawData((char *)buffer.data(), size);
+			continue;
 		}
-
-		if (track->type() == Track::Type::Pattern)
+		std::vector<std::pair<int, int>> plist;
+		if (isActiveTrack(track))
 		{
-			auto patternTrack = dynamic_cast<PatternTrack*>(track);
-			element = patternTrack->saveState(dataFile, dataFile.content());
-
-			std::vector<std::pair<int,int>> plist;
+			DataFile dataFile(DataFile::Type::SongProject);
+			const QDomElement element = track->saveState(dataFile, dataFile.content());
 			for (QDomNode n = element.firstChild(); !n.isNull(); n = n.nextSibling())
 			{
-
-				if (n.nodeName() == "patternclip")
+				if (n.nodeName() != "patternclip")
 				{
-					QDomElement it = n.toElement();
-					int pos = it.attribute("pos", "0").toInt();
-					int len = it.attribute("len", "0").toInt();
-					plist.emplace_back(pos, pos+len);
+					continue;
+				}
+				const QDomElement clip = n.toElement();
+				if (clip.attribute("muted", "0").toInt() != 0)
+				{
+					continue;
+				}
+				const int pos = clip.attribute("pos", "0").toInt();
+				const int len = clip.attribute("len", "0").toInt();
+				if (len > 0)
+				{
+					plist.emplace_back(pos, pos + len);
 				}
 			}
 			std::sort(plist.begin(), plist.end());
-			plists.push_back(plist);
-
+			if (!plist.empty())
+			{
+				anyActivePattern = true;
+			}
 		}
-	} // for each track
+		plists.push_back(std::move(plist));
+	}
 
-	// for each instrument in the pattern editor
-	for (Track* track : patternStoreTracks)
+	// Regular instrument tracks from the song editor.
+	for (Track* track : tracks)
 	{
+		if (track == nullptr || track->type() != Track::Type::Instrument ||
+				!isActiveTrack(track))
+		{
+			continue;
+		}
+		auto* instTrack = dynamic_cast<InstrumentTrack*>(track);
+		if (instTrack == nullptr)
+		{
+			continue;
+		}
+
 		DataFile dataFile(DataFile::Type::SongProject);
-		MTrack mtrack;
+		const QDomElement element = instTrack->saveState(dataFile, dataFile.content());
 
-		// begin at the first pattern track (first pattern)
-		auto itr = plists.begin();
+		int basePitch = 0;
+		double baseVolume = 1.0;
+		readTrackInstrumentSettings(element, masterPitch, basePitch, baseVolume);
 
-		std::vector<std::pair<int,int>> st;
-
-		if (track->type() != Track::Type::Instrument) continue;
-
-		mtrack.addName(track->name().toStdString(), 0);
-		//mtrack.addProgramChange(0, 0);
-		mtrack.addTempo(tempo, 0);
-
-		auto instTrack = dynamic_cast<InstrumentTrack *>(track);
-		element = instTrack->saveState(dataFile, dataFile.content());
-
-		int base_pitch = 0;
-		double base_volume = 1.0;
-
-		// for each pattern in the pattern editor
+		std::vector<ExportNote> notes;
 		for (QDomNode n = element.firstChild(); !n.isNull(); n = n.nextSibling())
 		{
-			if (n.nodeName() == "instrumenttrack")
-			{
-				QDomElement it = n.toElement();
-				base_pitch = (69 - it.attribute("basenote", "69").toInt());
-				if (it.attribute("usemasterpitch", "1").toInt())
-				{
-					base_pitch += masterPitch;
-				}
-				base_volume = LocaleHelper::toDouble(it.attribute("volume", "100")) / 100.0;
-			}
-
 			if (n.nodeName() == "midiclip")
 			{
-				std::vector<std::pair<int,int>> &plist = *itr;
-
-				MidiNoteVector nv, midiClip;
-				writeMidiClip(midiClip, n, base_pitch, base_volume, 0);
-
-
-				// FIXME better variable names and comments
-				int pos = 0;
-				int len = n.toElement().attribute("steps", "1").toInt() * 12;
-
-				// for each pattern clip of the current pattern track (in song editor)
-				for (const auto& position : plist)
-				{
-					const auto& [start, end] = position;
-					while (!st.empty() && st.back().second <= start)
-					{
-						writePatternClip(midiClip, nv, len, st.back().first, pos, st.back().second);
-						pos = st.back().second;
-						st.pop_back();
-					}
-
-					if (!st.empty() && st.back().second <= end)
-					{
-						writePatternClip(midiClip, nv, len, st.back().first, pos, start);
-						pos = start;
-						while (!st.empty() && st.back().second <= end)
-						{
-							st.pop_back();
-						}
-					}
-
-					st.push_back(position);
-					pos = start;
-				}
-
-				while (!st.empty())
-				{
-					writePatternClip(midiClip, nv, len, st.back().first, pos, st.back().second);
-					pos = st.back().second;
-					st.pop_back();
-				}
-
-				processPatternNotes(nv, pos);
-				writeMidiClipToTrack(mtrack, nv);
-
-				// next pattern track
-				++itr;
+				const int baseTime = n.toElement().attribute("pos", "0").toInt();
+				appendMidiClipNotes(notes, n, basePitch, baseVolume, baseTime);
 			}
 		}
-		size = mtrack.writeToBuffer(buffer.data());
-		midiout.writeRawData((char *)buffer.data(), size);
-	}
 
-	return true;
-
-}
-
-
-
-void MidiExport::writeMidiClip(MidiNoteVector &midiClip, const QDomNode& n,
-				int base_pitch, double base_volume, int base_time)
-{
-	// TODO interpret steps="12" muted="0" type="1" name="Piano1"  len="2592"
-	for (QDomNode nn = n.firstChild(); !nn.isNull(); nn = nn.nextSibling())
-	{
-		QDomElement note = nn.toElement();
-		if (note.attribute("len", "0") == "0") continue;
-		// TODO interpret pan="0" mixch="0" pitchrange="1"
-		MidiNote mnote;
-		mnote.pitch = qMax(0, qMin(127, note.attribute("key", "0").toInt() + base_pitch));
-		 // Map from LMMS volume to MIDI velocity
-		mnote.volume = qMin(qRound(base_volume * LocaleHelper::toDouble(note.attribute("vol", "100")) * (127.0 / 200.0)), 127);
-		mnote.time = base_time + note.attribute("pos", "0").toInt();
-		mnote.duration = note.attribute("len", "0").toInt();
-		mnote.type = static_cast<Note::Type>(note.attribute("type", "0").toInt());
-		midiClip.push_back(mnote);
-	}
-}
-
-
-
-void MidiExport::writeMidiClipToTrack(MTrack &mtrack, MidiNoteVector &nv)
-{
-	for (const auto& note : nv)
-	{
-		mtrack.addNote(note.pitch, note.volume, note.time / 48.0, note.duration / 48.0);
-	}
-}
-
-
-
-void MidiExport::writePatternClip(MidiNoteVector& src, MidiNoteVector& dst,
-				int len, int base, int start, int end)
-{
-	if (start >= end) { return; }
-	start -= base;
-	end -= base;
-	std::sort(src.begin(), src.end());
-	for (const auto& srcNote : src)
-	{
-		for (int time = srcNote.time + ceil((start - srcNote.time) / len) * len; time < end; time += len)
+		if (!notes.empty())
 		{
-			MidiNote note;
-			note.duration = srcNote.duration;
-			note.pitch = srcNote.pitch;
-			note.time = base + time;
-			note.volume = srcNote.volume;
-			note.type = srcNote.type;
-			dst.push_back(note);
+			exportTracks.push_back({track->name(), std::move(notes)});
 		}
 	}
-}
 
-
-
-void MidiExport::processPatternNotes(MidiNoteVector& nv, int cutPos)
-{
-	std::sort(nv.begin(), nv.end());
-	int cur = INT_MAX, next = INT_MAX;
-	for (auto it = nv.rbegin(); it != nv.rend(); ++it)
+	// Instrument tracks living in the pattern store, expanded over the
+	// active pattern track clips.
+	if (anyActivePattern)
 	{
-		if (it->time < cur)
+		for (Track* track : patternStoreTracks)
 		{
-			next = cur;
-			cur = it->time;
-		}
-		if (it->type == Note::Type::Step)
-		{
-			it->duration = qMin(qMin(DefaultBeatLength, next - cur), cutPos - it->time);
+			if (track == nullptr || track->type() != Track::Type::Instrument ||
+					!isActiveTrack(track))
+			{
+				continue;
+			}
+			auto* instTrack = dynamic_cast<InstrumentTrack*>(track);
+			if (instTrack == nullptr)
+			{
+				continue;
+			}
+
+			DataFile dataFile(DataFile::Type::SongProject);
+			const QDomElement element = instTrack->saveState(dataFile, dataFile.content());
+
+			int basePitch = 0;
+			double baseVolume = 1.0;
+			readTrackInstrumentSettings(element, masterPitch, basePitch, baseVolume);
+
+			std::vector<ExportNote> patternNotes;
+			size_t patternIndex = 0;
+			for (QDomNode n = element.firstChild(); !n.isNull(); n = n.nextSibling())
+			{
+				if (n.nodeName() != "midiclip")
+				{
+					continue;
+				}
+				const size_t currentIndex = patternIndex++;
+				if (currentIndex >= plists.size() || plists[currentIndex].empty())
+				{
+					continue;
+				}
+
+				const QDomElement clip = n.toElement();
+				const int len = clip.attribute("steps", "1").toInt() * 12;
+				if (len <= 0)
+				{
+					continue;
+				}
+
+				std::vector<ExportNote> patternClip;
+				appendMidiClipNotes(patternClip, n, basePitch, baseVolume, 0, false);
+
+				std::vector<ExportNote> expanded;
+				for (const auto& range : plists[currentIndex])
+				{
+					writePatternClip(patternClip, expanded, len, range.first, range.first, range.second);
+				}
+				processPatternNotes(expanded, INT_MAX);
+				patternNotes.insert(patternNotes.end(), expanded.begin(), expanded.end());
+			}
+
+			if (!patternNotes.empty())
+			{
+				exportTracks.push_back({track->name(), std::move(patternNotes)});
+			}
 		}
 	}
+
+	if (exportTracks.empty())
+	{
+		// Keep the output a valid SMF even when no active track has notes.
+		exportTracks.push_back({QString(), {}});
+	}
+
+	int timeSigNumerator = 4;
+	int timeSigDenominator = 4;
+	if (auto* song = Engine::getSong())
+	{
+		auto& meter = song->getTimeSigModel();
+		timeSigNumerator = meter.numeratorModel().value();
+		timeSigDenominator = meter.denominatorModel().value();
+	}
+
+	// Give every exported track a distinct MIDI channel where possible so
+	// importers that split by channel keep the tracks separate. Channel 10
+	// (raw 9) is skipped to avoid GM percussion.
+	static constexpr std::array<int, 15> kChannels = {
+		0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15
+	};
+
+	QByteArray fileData;
+	fileData.append("MThd", 4);
+	appendU32(fileData, 6);
+	appendU16(fileData, 1); // format 1: one or more simultaneous tracks
+	appendU16(fileData, static_cast<uint16_t>(exportTracks.size()));
+	appendU16(fileData, kMidiTicksPerBeat);
+
+	for (size_t i = 0; i < exportTracks.size(); ++i)
+	{
+		const int channel = kChannels[i % kChannels.size()];
+		fileData.append(buildTrackChunk(exportTracks[i], channel, i == 0,
+					tempo, timeSigNumerator, timeSigDenominator));
+	}
+
+	QFile f(filename);
+	if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+	{
+		return false;
+	}
+	const qint64 written = f.write(fileData);
+	f.close();
+	return written == fileData.size();
 }
 
 
@@ -352,7 +576,6 @@ PLUGIN_EXPORT Plugin * lmms_plugin_main( Model *, void * _data )
 {
 	return new MidiExport();
 }
-
 
 }
 

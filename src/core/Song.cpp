@@ -53,6 +53,7 @@
 #include "ProjectJournal.h"
 #include "ProjectNotes.h"
 #include "Scale.h"
+#include "SingingExport.h"
 #include "SongEditor.h"
 #include "PeakController.h"
 
@@ -1395,6 +1396,18 @@ void Song::exportProjectMidi(QString const & exportFileName) const
 		qDebug() << "failed to load midi export filter!";
 	}
 
+}
+
+
+bool Song::exportProjectUstx(QString const & exportFileName, QString* errorMessage)
+{
+	return SingingExport::exportUstx(*this, exportFileName, errorMessage);
+}
+
+
+bool Song::exportProjectVsqx(QString const & exportFileName, QString* errorMessage)
+{
+	return SingingExport::exportVsqx(*this, exportFileName, errorMessage);
 }
 
 
