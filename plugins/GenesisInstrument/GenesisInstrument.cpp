@@ -67,17 +67,15 @@ namespace
 // 1024-entry sine table for CHIP mode (phase-truncated, no interpolation)
 const float * chipSineTable()
 {
-	static float table[1024];
-	static bool ready = false;
-	if (!ready)
-	{
+	static const auto table = [] {
+		std::array<float, 1024> t{};
 		for (int i = 0; i < 1024; ++i)
 		{
-			table[i] = std::sin(2.0 * 3.14159265358979323846 * i / 1024.0);
+			t[i] = static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * i / 1024.0));
 		}
-		ready = true;
-	}
-	return table;
+		return t;
+	}();
+	return table.data();
 }
 
 const float kChipMultiples[] = {0.5f, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
@@ -104,6 +102,86 @@ static const int kEgInc[] = {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 
 static const int kEgRateSelect[] = {144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128};
 static const int kEgRateShift[] = {11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 10, 10, 10, 10, 9, 9, 9, 9, 8, 8, 8, 8, 7, 7, 7, 7, 6, 6, 6, 6, 5, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 static const int kSlIndex[] = {0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 992};
+
+namespace
+{
+
+// Longest audible release tail; NotePlayHandle keeps a released voice alive
+// for desiredReleaseTimeMs(), so both envelope models finish inside this cap.
+constexpr double kChannelReleaseCapSec = 3.8;
+
+// GX/MAME envelope-rate index helpers (shared by createVoice and
+// desiredReleaseTimeMs).
+int egRateIndex(int rate, int ksr)
+{
+	return std::min(rate <= 0 ? 0 : 32 + (rate << 1) + ksr, 127);
+}
+
+int egReleaseIndex(int rrModel, int ksr)
+{
+	const int rr4 = std::clamp(static_cast<int>(std::lround((rrModel - 1) / 2.0)), 0, 15);
+	return std::min(34 + (rr4 << 2) + ksr, 127);
+}
+
+// Seconds for the CHIP integer EG to release from full volume (0) to full
+// attenuation (1023) at rate index idx; 1e9 when it takes longer than the cap.
+double chipReleaseSeconds(int idx)
+{
+	static const auto table = [] {
+		std::array<double, 128> out{};
+		const uint32_t maxTicks = static_cast<uint32_t>(
+				std::ceil(kChannelReleaseCapSec * 17767.0)) + 64;
+		for (int i = 0; i < 128; ++i)
+		{
+			const int sel = kEgRateSelect[i];
+			const int sh = kEgRateShift[i];
+			int vol = 0;
+			uint32_t tick = 0;
+			while (vol < 1023 && tick < maxTicks)
+			{
+				++tick;
+				if (sh == 0 || (tick & ((1u << sh) - 1u)) == 0)
+				{
+					vol += kEgInc[sel + static_cast<int>((tick >> sh) & 7u)];
+				}
+			}
+			out[i] = vol >= 1023 ? static_cast<double>(tick) / 17767.0 : 1e9;
+		}
+		return out;
+	}();
+	return table[std::clamp(idx, 0, 127)];
+}
+
+// Average attenuation increment per EG tick for a rate index (for the
+// uncapped mode's envelope timing, so CHIP and SUPERNOVA agree).
+double egRatePerTick(int idx)
+{
+	idx = std::clamp(idx, 0, 127);
+	const int sel = kEgRateSelect[idx];
+	const int sh = kEgRateShift[idx];
+	int sum = 0;
+	for (int b = 0; b < 8; ++b)
+	{
+		sum += kEgInc[sel + b];
+	}
+	return (sum / 8.0) / static_cast<double>(1u << sh);
+}
+
+// Seconds for the envelope to decay from full volume to -60 dB, and to
+// attack from silence to full volume (exponential GX attack approximation).
+double egDecaySeconds(int idx)
+{
+	const double inc = egRatePerTick(idx);
+	return inc > 0.0 ? 1023.0 / (inc * 17767.0) : 1e9;
+}
+
+double egAttackSeconds(int idx)
+{
+	const double inc = egRatePerTick(idx);
+	return inc > 0.0 ? (16.0 * std::log(1024.0)) / (inc * 17767.0) : 1e9;
+}
+
+} // namespace
 
 GenesisInstrument::GenesisInstrument(InstrumentTrack * track) :
 	Instrument(track, &genesisinstrument_plugin_descriptor),
@@ -302,27 +380,43 @@ GenesisInstrument::Voice * GenesisInstrument::createVoice(NotePlayHandle * note)
 	{
 		const int slot = psgFree >= 0 ? psgFree : stealOldestPsg();
 		voice->psg = true;
-		voice->noise = slot >= squareCap;
 		voice->slot = slot;
 		m_psgSlots[slot] = voice;
 		voice->pan = ((slot % 6) - 2.5) * 0.10;
-
-		if (voice->noise)
+		const double sqLevel = m_psgSquareLevel.value();
+		const double nzLevel = m_psgNoiseLevel.value();
+		if (channelMode == 2)
 		{
-			voice->noiseReg = 0x8000;
-			if (supernova)
-			{
-				voice->noiseClockFreq = std::clamp(voice->freq * 8.0, 100.0, 50000.0);
-			}
-			else
-			{
-				// CHIP: noise clock follows Tone2 register (rate 3 mode)
-				const double clockHz = 3579545.0;
-				int count = static_cast<int>(std::lround(clockHz / (32.0 * std::max(voice->freq, 1.0))));
-				count = std::clamp(count, 1, 1023);
-				voice->noiseClockFreq = clockHz / (32.0 * count);
-			}
+			// PSG-only: the Square/Noise level knobs select (and mix) the
+			// tone and noise generators of every note, so noise presets
+			// (Square level 0) actually voice the noise channel.
+			voice->squareOn = sqLevel > 0.0005;
+			voice->noiseOn = nzLevel > 0.0005;
 		}
+		else
+		{
+			// Auto / FM-only spill: hardware PSG layout - the first three
+			// spill voices use the tone generators, the fourth the noise one.
+			voice->squareOn = slot < squareCap && sqLevel > 0.0005;
+			voice->noiseOn = slot >= squareCap && nzLevel > 0.0005;
+		}
+
+		if (supernova)
+		{
+			voice->psgFreq = voice->freq;
+			voice->noiseClockFreq = std::clamp(voice->freq, 20.0, 50000.0);
+		}
+		else
+		{
+			// SN76489: tone = clock / (32 * count), count 1..1023; the
+			// noise generator's shift clock is Tone2's frequency.
+			const double clockHz = 3579545.0;
+			int count = static_cast<int>(std::lround(clockHz / (32.0 * std::max(voice->freq, 1.0))));
+			count = std::clamp(count, 1, 1023);
+			voice->psgFreq = clockHz / (32.0 * count);
+			voice->noiseClockFreq = voice->psgFreq;
+		}
+		voice->noiseReg = 0x8000;
 		if (!supernova)
 		{
 			// CHIP: 2 dB-step volume quantization from note velocity
@@ -331,18 +425,6 @@ GenesisInstrument::Voice * GenesisInstrument::createVoice(NotePlayHandle * note)
 			                                  0.0631f, 0.0501f, 0.0398f, 0.f};
 			const int att = std::clamp(static_cast<int>(std::lround((1.0 - voice->gain) * 15.0)), 0, 15);
 			voice->gain = kPsgVol[att];
-		}
-		else if (supernova)
-		{
-			voice->psgFreq = voice->freq;
-		}
-		else
-		{
-			// SN76489 tone generator: freq = clock / (32 * count), count 1..1023
-			const double clockHz = 3579545.0;
-			int count = static_cast<int>(std::lround(clockHz / (32.0 * std::max(voice->freq, 1.0))));
-			count = std::clamp(count, 1, 1023);
-			voice->psgFreq = clockHz / (32.0 * count);
 		}
 	}
 	else
@@ -353,30 +435,14 @@ GenesisInstrument::Voice * GenesisInstrument::createVoice(NotePlayHandle * note)
 		voice->pan = ((slot % 6) - 2.5) * 0.12;
 		voice->algorithm = m_algorithm.value();
 		voice->feedback = m_feedback.value();
-		// Loudness normalization: real patches sum quietly by design
-		// (the console mixes 6 channels); scale so carrier sum lands
-		// in a usable range, like the font's normalized samples.
-		{
-			static const int kCarriers[8][4] = {{3, -1, -1, -1}, {1, 3, -1, -1}, {3, -1, -1, -1},
-			                                    {3, -1, -1, -1}, {1, 3, -1, -1}, {1, 3, -1, -1},
-			                                    {1, 2, 3, -1}, {0, 1, 2, 3}};
-			double carrierSum = 0.0;
-			for (int c = 0; c < 4; ++c)
-			{
-				const int op = kCarriers[voice->algorithm][c];
-				if (op >= 0)
-				{
-					carrierSum += tlToGain(m_tl[op].value());
-				}
-			}
-			voice->outNorm = carrierSum > 0.001
-				? std::clamp(0.35 / carrierSum, 0.35, 24.0)
-				: 24.0;
-		}
+		// Fixed channel gain (the console mixes six channels through a 9-bit
+		// DAC): operator TL stays a real level control instead of being
+		// normalized away per patch, so the Level knobs work as expected.
+		voice->outNorm = 0.35;
 
-		// CHIP mode: key-scaled envelopes (higher notes decay faster, like KSR)
-		const double egKeyScale = supernova ? 1.0
-		                                    : std::clamp(std::pow(2.0, -(voice->key - 60) / 24.0), 0.25, 4.0);
+		// Key-scaled envelopes (higher notes move faster, like KSR). The
+		// SUPERNOVA mode uses the same rate tables/timing as CHIP expressed
+		// as analog exponential segments, so presets match between modes.
 		for (int op = 0; op < 4; ++op)
 		{
 			float ratio = m_ratio[op].value();
@@ -387,26 +453,50 @@ GenesisInstrument::Voice * GenesisInstrument::createVoice(NotePlayHandle * note)
 			const double detuneCents = m_detune[op].value() * (supernova ? 25.0 : 6.8);
 			voice->opFreq[op] = voice->freq * ratio * std::pow(2.0, detuneCents / 1200.0);
 			voice->tlGain[op] = tlToGain(m_tl[op].value());
-			voice->attSec[op] = rateToSeconds(m_env[op][0].value(), 0.0015) * egKeyScale;
-			voice->decSec[op] = rateToSeconds(m_env[op][1].value(), 0.004) * egKeyScale;
-			voice->relSec[op] = rateToSeconds(m_env[op][3].value(), 0.006) * egKeyScale;
-			const int sl = m_env[op][2].value();
+			const int arRaw = std::clamp(static_cast<int>(std::lround(m_env[op][0].value())), 0, 31);
+			const int drRaw = std::clamp(static_cast<int>(std::lround(m_env[op][1].value())), 0, 31);
+			const int rrRaw = std::clamp(static_cast<int>(std::lround(m_env[op][3].value())), 0, 31);
+			const int sl = static_cast<int>(std::lround(m_env[op][2].value()));
 			voice->susGain[op] = sl >= 15 ? 0.0005 : std::pow(10.0, -3.0 * sl / 20.0);
+
+			static const int kFnum[12] = {617, 653, 692, 733, 777, 823, 872, 924, 979, 1037, 1099, 1164};
+			const int relKey = std::clamp(voice->key - 36, 0, 127);
+			const int kc = std::min(relKey / 12, 7) * 4 + ((kFnum[relKey % 12] >> 8) & 3);
+			const int rsOp = std::clamp(static_cast<int>(std::lround(m_rs[op].value())), 0, 3);
+			const int ksr = kc >> (3 - rsOp);
+			const int arIdx = egRateIndex(arRaw, ksr);
+			const int drIdx = egRateIndex(drRaw, ksr);
+			const int d2Idx = egRateIndex(std::clamp(static_cast<int>(std::lround(m_d2r[op].value())), 0, 31), ksr);
+			int rrIdx = egReleaseIndex(rrRaw, ksr);
+			// Release tails stay inside the release cap: low RR (or RR 0 in
+			// chip-origin presets) can otherwise take tens of seconds and get
+			// truncated by the note handle.
+			while (rrIdx < 127 && chipReleaseSeconds(rrIdx) > kChannelReleaseCapSec)
 			{
-				static const int kFnum[12] = {617, 653, 692, 733, 777, 823, 872, 924, 979, 1037, 1099, 1164};
-				const int relKey = std::clamp(voice->key - 36, 0, 127);
-				const int kc = std::min(relKey / 12, 7) * 4 + ((kFnum[relKey % 12] >> 8) & 3);
-				const int rsOp = std::clamp(static_cast<int>(std::lround(m_rs[op].value())), 0, 3);
-				const int ksr = kc >> (3 - rsOp);
-				auto egIdx = [](int rate, int k) { return std::min(rate == 0 ? 0 : 32 + (rate << 1) + k, 127); };
-				auto egIdxRr = [](int rrModel, int k) {
-					const int rr4 = std::clamp(static_cast<int>(std::lround((rrModel - 1) / 2.0)), 0, 15);
-					return std::min(34 + (rr4 << 2) + k, 127);
-				};
-				const int arIdx = egIdx(static_cast<int>(std::lround(m_env[op][0].value())), ksr);
-				const int drIdx = egIdx(static_cast<int>(std::lround(m_env[op][1].value())), ksr);
-				const int d2Idx = egIdx(static_cast<int>(std::lround(m_d2r[op].value())), ksr);
-				const int rrIdx = egIdxRr(static_cast<int>(std::lround(m_env[op][3].value())), ksr);
+				++rrIdx;
+			}
+
+			if (supernova)
+			{
+				// Exponential segments timed to the CHIP rate tables: the
+				// 2.302585 (ln 1000) factors make each segment reach -60 dB
+				// after the table's equivalent time.
+				const double attTotal = arRaw <= 0 ? 1e9 : egAttackSeconds(arIdx);
+				const double decTotal = drRaw <= 0 ? 1e9 : egDecaySeconds(drIdx);
+				voice->attSec[op] = attTotal >= 1e8 ? 1e9
+						: std::clamp(attTotal / 2.302585093, 0.0001, 30.0);
+				voice->decSec[op] = decTotal >= 1e8 ? 1e9
+						: std::clamp(decTotal / 2.302585093, 0.00005, 30.0);
+				voice->relSec[op] = chipReleaseSeconds(rrIdx);
+			}
+			else
+			{
+				// CHIP integer-EG tables/state. SUPERNOVA uses the analog
+				// envelope state (envLevel/envStage start at attack 0).
+				const double egKeyScale = std::clamp(std::pow(2.0, -(voice->key - 60) / 24.0), 0.25, 4.0);
+				voice->attSec[op] = rateToSeconds(arRaw, 0.0015) * egKeyScale;
+				voice->decSec[op] = rateToSeconds(drRaw, 0.004) * egKeyScale;
+				voice->relSec[op] = rateToSeconds(rrRaw, 0.006) * egKeyScale;
 				voice->egSelAr[op] = kEgRateSelect[arIdx];
 				voice->egShiftAr[op] = kEgRateShift[arIdx];
 				voice->egSelDr[op] = kEgRateSelect[drIdx];
@@ -497,7 +587,8 @@ void GenesisInstrument::stepEnvelopes(GenesisInstrument::Voice * voice, double d
 			case 3: // release
 				if (supernova)
 				{
-					level *= std::exp(-3.0 * h / voice->relSec[op]);
+					// relSec is the total release tail to -60 dB.
+					level *= std::exp(-6.907755278982137 * h / voice->relSec[op]);
 				}
 				else
 				{
@@ -656,59 +747,64 @@ double GenesisInstrument::renderFmSample(GenesisInstrument::Voice * voice, doubl
 		: (lfoPh < 0.5 ? (lfoPh * 4.0 - 1.0) : (3.0 - lfoPh * 4.0));
 	const double lfoFreqMul = std::pow(2.0, voice->lfoPmsCents * lfoSine / 1200.0);
 
-	// GX feedback: pm = (prev1+prev2) >> (10-fb) in 10-bit phase units
-	// -> cycles = avg * 2^(fb-7) (fb 7 = full 1.0 cycle, fb 0 ~ none)
-	const double fbMod = (voice->fbPrev + voice->fbPrev2) * 0.5 * std::pow(2.0, voice->feedback - 7);
+	// YM2612 modulation scaling: a full-scale operator output (14-bit signed,
+	// ~+-8170) feeds a carrier at opout>>1 in 10-bit phase units (1024 = one
+	// cycle), i.e. about 4 cycles at full scale. Feedback uses the same
+	// 14-bit scale: (prev1 + prev2) >> (10 - fb), off at fb 0.
+	constexpr double kModCycles = 4.0;
+	const double fbMod = voice->feedback > 0
+		? (voice->fbPrev + voice->fbPrev2) * std::pow(2.0, voice->feedback - 7)
+		: 0.0;
 	const double o1 = opOutput(voice, 0, fbMod, supernova);
 	double o2 = 0.0, o3 = 0.0, o4 = 0.0, out = 0.0;
 
-	// Routing follows the YM2612 algorithm diagrams (MAME setup_connection):
+	// Routing follows the YM2612 algorithm table (ymfm/MAME output_4op):
 	// operators are OP1..OP4; OP4 is the final carrier in algorithms 0-3.
 	switch (voice->algorithm)
 	{
-	case 0: // 1 -> 2 -> 3 -> 4
-		o2 = opOutput(voice, 1, o1, supernova);
-		o3 = opOutput(voice, 2, o2, supernova);
-		o4 = opOutput(voice, 3, o3, supernova);
+	case 0: // O1 -> O2 -> O3 -> O4 (out O4)
+		o2 = opOutput(voice, 1, o1 * kModCycles, supernova);
+		o3 = opOutput(voice, 2, o2 * kModCycles, supernova);
+		o4 = opOutput(voice, 3, o3 * kModCycles, supernova);
 		out = o4;
 		break;
-	case 1: // (1 -> 2) + (1 -> 3 -> 4)
-		o2 = opOutput(voice, 1, o1, supernova);
-		o3 = opOutput(voice, 2, o1, supernova);
-		o4 = opOutput(voice, 3, o3, supernova);
-		out = o2 + o4;
-		break;
-	case 2: // 2 -> 3 -> 4 with 1 feeding 4; OP4 only audible
+	case 1: // (O1 + O2) -> O3 -> O4 (out O4)
 		o2 = opOutput(voice, 1, 0.0, supernova);
-		o3 = opOutput(voice, 2, o2, supernova);
-		o4 = opOutput(voice, 3, o1 + o3, supernova);
+		o3 = opOutput(voice, 2, (o1 + o2) * kModCycles, supernova);
+		o4 = opOutput(voice, 3, o3 * kModCycles, supernova);
 		out = o4;
 		break;
-	case 3: // (1 -> 2) + 3 feeding 4; OP4 only audible
-		o2 = opOutput(voice, 1, o1, supernova);
-		o3 = opOutput(voice, 2, 0.0, supernova);
-		o4 = opOutput(voice, 3, o2 + o3, supernova);
+	case 2: // (O2 -> O3) + O1 -> O4 (out O4)
+		o2 = opOutput(voice, 1, 0.0, supernova);
+		o3 = opOutput(voice, 2, o2 * kModCycles, supernova);
+		o4 = opOutput(voice, 3, (o1 + o3) * kModCycles, supernova);
 		out = o4;
 		break;
-	case 4: // (1 -> 2) + (3 -> 4)
-		o2 = opOutput(voice, 1, o1, supernova);
+	case 3: // (O1 -> O2) + O3 -> O4 (out O4)
+		o2 = opOutput(voice, 1, o1 * kModCycles, supernova);
 		o3 = opOutput(voice, 2, 0.0, supernova);
-		o4 = opOutput(voice, 3, o3, supernova);
+		o4 = opOutput(voice, 3, (o2 + o3) * kModCycles, supernova);
+		out = o4;
+		break;
+	case 4: // (O1 -> O2) + (O3 -> O4) (out O2 + O4)
+		o2 = opOutput(voice, 1, o1 * kModCycles, supernova);
+		o3 = opOutput(voice, 2, 0.0, supernova);
+		o4 = opOutput(voice, 3, o3 * kModCycles, supernova);
 		out = o2 + o4;
 		break;
-	case 5: // 1 and 3 both modulate carriers 2 and 4
-		o3 = opOutput(voice, 2, o1, supernova);
-		o2 = opOutput(voice, 1, o1 + o3, supernova);
-		o4 = opOutput(voice, 3, o1 + o3, supernova);
-		out = o2 + o4;
+	case 5: // O1 -> O2, O1 -> O3, O1 -> O4 (out O2 + O3 + O4)
+		o2 = opOutput(voice, 1, o1 * kModCycles, supernova);
+		o3 = opOutput(voice, 2, o1 * kModCycles, supernova);
+		o4 = opOutput(voice, 3, o1 * kModCycles, supernova);
+		out = o2 + o3 + o4;
 		break;
-	case 6: // 1 -> 2, plus pure carriers 3 and 4
-		o2 = opOutput(voice, 1, o1, supernova);
+	case 6: // (O1 -> O2) + O3 + O4 (out O2 + O3 + O4)
+		o2 = opOutput(voice, 1, o1 * kModCycles, supernova);
 		o3 = opOutput(voice, 2, 0.0, supernova);
 		o4 = opOutput(voice, 3, 0.0, supernova);
 		out = o2 + o3 + o4;
 		break;
-	default: // 7: all four operators summed (additive)
+	default: // 7: O1 + O2 + O3 + O4 summed (additive)
 		o2 = opOutput(voice, 1, 0.0, supernova);
 		o3 = opOutput(voice, 2, 0.0, supernova);
 		o4 = opOutput(voice, 3, 0.0, supernova);
@@ -751,7 +847,16 @@ double GenesisInstrument::renderPsgSample(GenesisInstrument::Voice * voice, doub
 		return 0.0;
 	}
 	double out = 0.0;
-	if (voice->noise)
+	if (voice->squareOn)
+	{
+		voice->psgPhase += voice->psgFreq * dt;
+		if (voice->psgPhase >= 1.0)
+		{
+			voice->psgPhase -= std::floor(voice->psgPhase);
+		}
+		out += (voice->psgPhase < 0.5 ? 1.0 : -1.0) * m_psgSquareLevel.value();
+	}
+	if (voice->noiseOn)
 	{
 		voice->noisePhase += voice->noiseClockFreq * dt;
 		while (voice->noisePhase >= 1.0)
@@ -775,17 +880,7 @@ double GenesisInstrument::renderPsgSample(GenesisInstrument::Voice * voice, doub
 			}
 			voice->noiseReg = (r >> 1) | (fb ? 0x8000u : 0u);
 		}
-		out = (voice->noiseReg & 1u) ? 1.0 : -1.0;
-		out *= m_psgNoiseLevel.value();
-	}
-	else
-	{
-		voice->psgPhase += voice->psgFreq * dt;
-		if (voice->psgPhase >= 1.0)
-		{
-			voice->psgPhase -= std::floor(voice->psgPhase);
-		}
-		out = (voice->psgPhase < 0.5 ? 1.0 : -1.0) * m_psgSquareLevel.value();
+		out += ((voice->noiseReg & 1u) ? 1.0 : -1.0) * m_psgNoiseLevel.value();
 	}
 
 	// Click-free gate (the real PSG keys instantly; we soften only the edges)
@@ -861,22 +956,23 @@ void GenesisInstrument::playNote(NotePlayHandle * note, SampleFrame * workingBuf
 		double sample = 0.0;
 		if (!voice->supernatural && !voice->psg)
 		{
-			// CHIP FM: render at the chip's internal 53.333 kHz and
-			// linearly interpolate to the host rate (Kega Fusion
-			// SuperHQ-style processing).
+			// CHIP FM: render at the chip's internal rate (YM2612 clock
+			// 7.670454 MHz / 144 = 53.267 kHz) and linearly interpolate to
+			// the host rate (Kega Fusion SuperHQ-style processing).
+			constexpr double kChipRate = 53267.0;
 			if (!voice->chipInit)
 			{
-				voice->chipCur = renderVoice(voice, 1.0 / 53333.0);
+				voice->chipCur = renderVoice(voice, 1.0 / kChipRate);
 				voice->chipPrev = voice->chipCur;
 				voice->chipFrac = 0.0;
 				voice->chipInit = true;
 			}
-			voice->chipFrac += 53333.0 / sampleRate;
+			voice->chipFrac += kChipRate / sampleRate;
 			while (voice->chipFrac >= 1.0)
 			{
 				voice->chipFrac -= 1.0;
 				voice->chipPrev = voice->chipCur;
-				voice->chipCur = renderVoice(voice, 1.0 / 53333.0);
+				voice->chipCur = renderVoice(voice, 1.0 / kChipRate);
 			}
 			sample = (voice->chipPrev + (voice->chipCur - voice->chipPrev) * voice->chipFrac) * gain;
 		}
@@ -902,12 +998,27 @@ void GenesisInstrument::deleteNotePluginData(NotePlayHandle * note)
 
 float GenesisInstrument::desiredReleaseTimeMs() const
 {
-	double seconds = 0.05;
+	if (m_channelMode.value() == 2)
+	{
+		// PSG-only patches end with the 10 ms gate fade.
+		return 35.f;
+	}
+	double seconds = 0.02;
 	for (int op = 0; op < 4; ++op)
 	{
-		seconds = std::max(seconds, rateToSeconds(m_env[op][3].value(), 0.006));
+		const int rrRaw = std::clamp(static_cast<int>(std::lround(m_env[op][3].value())), 0, 31);
+		// Worst case is the lowest key scale (ksr = 0); higher notes release
+		// faster, and createVoice shortens anything above the cap. Both quality
+		// modes use the same table-derived release timing.
+		int rrIdx = egReleaseIndex(rrRaw, 0);
+		while (rrIdx < 127 && chipReleaseSeconds(rrIdx) > kChannelReleaseCapSec)
+		{
+			++rrIdx;
+		}
+		const double tail = chipReleaseSeconds(rrIdx);
+		seconds = std::max(seconds, tail + 0.01);
 	}
-	return static_cast<float>(std::clamp(seconds * 1000.0, 20.0, 4000.0));
+	return static_cast<float>(std::clamp(seconds * 1000.0, 20.0, 3990.0));
 }
 
 void GenesisInstrument::saveSettings(QDomDocument & doc, QDomElement & element)
@@ -1751,10 +1862,13 @@ void GenesisInstrumentView::applyPreset(int index)
 	m_synth->m_algorithm.setValue(preset.algorithm);
 	m_synth->m_feedback.setValue(preset.feedback);
 	m_synth->m_channelMode.setValue(preset.channelMode);
-	if (preset.channelMode == 2)
 	{
-		m_synth->m_psgSquareLevel.setValue(preset.psgSquare);
-		m_synth->m_psgNoiseLevel.setValue(preset.psgNoise);
+		// PSG-only patches carry their source mix; FM patches restore the
+		// default PSG spill levels instead of inheriting a previous PSG
+		// preset's mix.
+		const bool psgOnly = preset.channelMode == 2;
+		m_synth->m_psgSquareLevel.setValue(psgOnly ? preset.psgSquare : 0.7f);
+		m_synth->m_psgNoiseLevel.setValue(psgOnly ? preset.psgNoise : 0.5f);
 	}
 	m_synth->m_lfoSpeed.setValue(preset.lfoSpeed);
 	m_synth->m_lfoAms.setValue(preset.lfoAms);

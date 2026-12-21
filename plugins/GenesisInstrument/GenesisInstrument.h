@@ -88,7 +88,8 @@ public:
 	struct Voice
 	{
 		bool psg = false;
-		bool noise = false;
+		bool squareOn = true; // PSG tone source active
+		bool noiseOn = false; // PSG noise LFSR source active
 		int slot = -1;
 		bool supernatural = false; // SUPERNOVA rendering for this voice
 		double freq = 440.0;
