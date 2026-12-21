@@ -90,6 +90,8 @@ public slots:
 	void resetColor();
 	void selectColor();
 	void randomizeColor();
+	void copyEffectChain();
+	void pasteEffectChain();
 
 private slots:
 	void renameFinished();

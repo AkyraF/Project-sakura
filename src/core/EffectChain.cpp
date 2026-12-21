@@ -25,15 +25,53 @@
 
 #include "EffectChain.h"
 
+#include <QDomDocument>
 #include <QDomElement>
 #include <cassert>
 
 #include "AudioBuffer.h"
+#include "DeprecationHelper.h"
 #include "Effect.h"
 #include "DummyEffect.h"
 
 namespace lmms
 {
+
+namespace
+{
+
+void saveEffectToDom( QDomDocument& doc, QDomElement& parent, Effect* effect )
+{
+	if( auto dummy = dynamic_cast<DummyEffect*>( effect ) )
+	{
+		parent.appendChild( doc.importNode( dummy->originalPluginData(), true ) );
+	}
+	else
+	{
+		QDomElement ef = effect->saveState( doc, parent );
+		ef.setAttribute( "name", QString::fromUtf8( effect->descriptor()->name ) );
+		ef.appendChild( effect->key().saveXML( doc ) );
+	}
+}
+
+
+Effect* instantiateEffectFromDom( EffectChain* chain, const QDomElement& effectData )
+{
+	const QString name = effectData.attribute( "name" );
+	EffectKey key( effectData.elementsByTagName( "key" ).item( 0 ).toElement() );
+
+	Effect* e = Effect::instantiate( name.toUtf8(), chain, &key );
+	if( e != nullptr && e->isOkay() && e->nodeName() == effectData.nodeName() )
+	{
+		e->restoreState( effectData );
+		return e;
+	}
+
+	delete e;
+	return new DummyEffect( chain->parentModel(), effectData );
+}
+
+} // namespace
 
 
 EffectChain::EffectChain( Model * _parent ) :
@@ -61,13 +99,7 @@ void EffectChain::saveSettings( QDomDocument & _doc, QDomElement & _this )
 
 	for( Effect* effect : m_effects)
 	{
-		if (auto dummy = dynamic_cast<DummyEffect*>(effect)) { _this.appendChild(dummy->originalPluginData()); }
-		else
-		{
-			QDomElement ef = effect->saveState( _doc, _this );
-			ef.setAttribute( "name", QString::fromUtf8( effect->descriptor()->name ) );
-			ef.appendChild( effect->key().saveXML( _doc ) );
-		}
+		saveEffectToDom( _doc, _this, effect );
 	}
 }
 
@@ -90,24 +122,7 @@ void EffectChain::loadSettings( const QDomElement & _this )
 	{
 		if( node.isElement() && node.nodeName() == "effect" )
 		{
-			QDomElement effectData = node.toElement();
-
-			const QString name = effectData.attribute( "name" );
-			EffectKey key( effectData.elementsByTagName( "key" ).item( 0 ).toElement() );
-
-			Effect* e = Effect::instantiate( name.toUtf8(), this, &key );
-
-			if( e != nullptr && e->isOkay() && e->nodeName() == node.nodeName() )
-			{
-				e->restoreState( effectData );
-			}
-			else
-			{
-				delete e;
-				e = new DummyEffect( parentModel(), effectData );
-			}
-
-			m_effects.push_back( e );
+			m_effects.push_back( instantiateEffectFromDom( this, node.toElement() ) );
 			++fx_loaded;
 		}
 		node = node.nextSibling();
@@ -201,6 +216,147 @@ bool EffectChain::processAudioBuffer(AudioBuffer& buffer)
 }
 
 
+
+
+void EffectChain::replaceEffects( EffectList && newEffects, bool enabled )
+{
+	emit aboutToClear();
+
+	Engine::audioEngine()->requestChangeInModel();
+	m_effects.swap( newEffects );
+	Engine::audioEngine()->doneChangeInModel();
+
+	for( Effect* e : newEffects )
+	{
+		delete e;
+	}
+
+	m_enabledModel.setValue( enabled );
+	emit dataChanged();
+}
+
+
+QString EffectChain::saveToXml() const
+{
+	QDomDocument doc;
+	QDomElement root = doc.createElement( "lmms-effectchain" );
+	root.setAttribute( "version", 1 );
+	doc.appendChild( root );
+
+	QDomElement chain = doc.createElement( nodeName() );
+	root.appendChild( chain );
+	const_cast<EffectChain*>( this )->saveSettings( doc, chain );
+
+	return doc.toString( -1 );
+}
+
+
+bool EffectChain::loadFromXml( const QString & xml )
+{
+	if( xml.isEmpty() )
+	{
+		return false;
+	}
+
+	QDomDocument doc;
+	if( !lmms::setContent( doc, xml.toUtf8() ) )
+	{
+		return false;
+	}
+
+	const QDomElement root = doc.documentElement();
+	if( root.tagName() != "lmms-effectchain" )
+	{
+		return false;
+	}
+
+	const QDomElement chainElement = root.firstChildElement( nodeName() );
+	if( chainElement.isNull() )
+	{
+		return false;
+	}
+
+	EffectList newEffects;
+	const int pluginCnt = chainElement.attribute( "numofeffects" ).toInt();
+	QDomNode node = chainElement.firstChild();
+	while( !node.isNull() && static_cast<int>( newEffects.size() ) < pluginCnt )
+	{
+		if( node.isElement() && node.nodeName() == "effect" )
+		{
+			newEffects.push_back( instantiateEffectFromDom( this, node.toElement() ) );
+		}
+		node = node.nextSibling();
+	}
+
+	BoolModel enabledModel( false, nullptr, QString() );
+	enabledModel.loadSettings( chainElement, "enabled" );
+
+	replaceEffects( std::move( newEffects ), enabledModel.value() );
+	return true;
+}
+
+
+QString EffectChain::effectToXml( const Effect * effect )
+{
+	if( effect == nullptr )
+	{
+		return {};
+	}
+
+	QDomDocument doc;
+	QDomElement root = doc.createElement( "lmms-effect" );
+	root.setAttribute( "version", 1 );
+	doc.appendChild( root );
+	saveEffectToDom( doc, root, const_cast<Effect*>( effect ) );
+
+	return doc.toString( -1 );
+}
+
+
+Effect * EffectChain::insertEffectFromXml( const QString & xml, Effect * insertAfter )
+{
+	if( xml.isEmpty() )
+	{
+		return nullptr;
+	}
+
+	QDomDocument doc;
+	if( !lmms::setContent( doc, xml.toUtf8() ) )
+	{
+		return nullptr;
+	}
+
+	const QDomElement root = doc.documentElement();
+	if( root.tagName() != "lmms-effect" )
+	{
+		return nullptr;
+	}
+
+	const QDomElement effectData = root.firstChildElement( "effect" );
+	if( effectData.isNull() )
+	{
+		return nullptr;
+	}
+
+	Effect* e = instantiateEffectFromDom( this, effectData );
+
+	Engine::audioEngine()->requestChangeInModel();
+	auto pos = m_effects.end();
+	if( insertAfter != nullptr )
+	{
+		const auto it = std::find( m_effects.begin(), m_effects.end(), insertAfter );
+		if( it != m_effects.end() )
+		{
+			pos = std::next( it );
+		}
+	}
+	m_effects.insert( pos, e );
+	Engine::audioEngine()->doneChangeInModel();
+
+	m_enabledModel.setValue( true );
+	emit dataChanged();
+	return e;
+}
 
 
 void EffectChain::clear()

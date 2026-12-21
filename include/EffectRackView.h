@@ -47,6 +47,8 @@ public:
 	EffectRackView( EffectChain* model, QWidget* parent = nullptr );
 	~EffectRackView() override;
 
+	void contextMenuEvent(QContextMenuEvent* event) override;
+
 	static constexpr int DEFAULT_WIDTH = 245;
 
 public slots:
@@ -54,6 +56,9 @@ public slots:
 	void moveUp(EffectView* view);
 	void moveDown(EffectView* view);
 	void deletePlugin(EffectView* view);
+	void copyEffectChain();
+	void pasteEffectChain();
+	void pasteEffect();
 
 private slots:
 	virtual void update();

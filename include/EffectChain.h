@@ -67,10 +67,19 @@ public:
 
 	void clear();
 
+	// Copy/paste helpers. The XML format matches the project file format.
+	QString saveToXml() const;
+	bool loadFromXml( const QString & xml );
+	static QString effectToXml( const Effect * effect );
+	Effect * insertEffectFromXml( const QString & xml, Effect * insertAfter = nullptr );
+	int effectCount() const { return static_cast<int>( m_effects.size() ); }
+
 
 private:
 	using EffectList = std::vector<Effect*>;
 	EffectList m_effects;
+
+	void replaceEffects( EffectList && newEffects, bool enabled );
 
 	BoolModel m_enabledModel;
 

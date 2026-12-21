@@ -38,6 +38,7 @@
 
 #include "AutomatableButton.h"
 #include "CaptionMenu.h"
+#include "Clipboard.h"
 #include "ColorChooser.h"
 #include "ConfigManager.h"
 #include "EffectRackView.h"
@@ -172,6 +173,12 @@ void MixerChannelView::contextMenuEvent(QContextMenuEvent*)
 	}
 
 	contextMenu->addAction(tr("Rename &channel"), this, &MixerChannelView::renameChannel);
+	contextMenu->addSeparator();
+
+	contextMenu->addAction(tr("&Copy effect chain"), this, &MixerChannelView::copyEffectChain);
+	QAction* pasteChainAction =
+		contextMenu->addAction(tr("&Paste effect chain"), this, &MixerChannelView::pasteEffectChain);
+	pasteChainAction->setEnabled(Clipboard::hasFormat(Clipboard::MimeType::EffectChain));
 	contextMenu->addSeparator();
 
 	if (!isMasterChannel()) // no remove-option in master
@@ -320,6 +327,31 @@ void MixerChannelView::randomizeColor()
 	channel->setColor(ColorChooser::getPalette(ColorChooser::Palette::Mixer)[fastRand(48)]);
 	Engine::getSong()->setModified();
 	update();
+}
+
+void MixerChannelView::copyEffectChain()
+{
+	Clipboard::copyString(mixerChannel()->m_fxChain.saveToXml(), Clipboard::MimeType::EffectChain);
+}
+
+void MixerChannelView::pasteEffectChain()
+{
+	if (!Clipboard::hasFormat(Clipboard::MimeType::EffectChain)) { return; }
+
+	const auto& chain = mixerChannel()->m_fxChain;
+	if (chain.effectCount() > 0 &&
+		QMessageBox::question(this, tr("Paste effect chain"),
+			tr("Replace the %1 current effect(s) with the copied effect chain?")
+				.arg(chain.effectCount()),
+			QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+	{
+		return;
+	}
+
+	if (mixerChannel()->m_fxChain.loadFromXml(Clipboard::getString(Clipboard::MimeType::EffectChain)))
+	{
+		Engine::getSong()->setModified();
+	}
 }
 
 bool MixerChannelView::confirmRemoval(int index)

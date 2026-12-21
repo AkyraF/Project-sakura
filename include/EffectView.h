@@ -73,6 +73,8 @@ public slots:
 	void moveUp();
 	void moveDown();
 	void deletePlugin();
+	void copyEffect();
+	void pasteEffectAfter();
 	void corruptStateUpdate();
 
 signals:

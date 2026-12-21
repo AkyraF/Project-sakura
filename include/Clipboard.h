@@ -38,7 +38,9 @@ namespace lmms::Clipboard
 	enum class MimeType
 	{
 		StringPair,
-		Default
+		Default,
+		EffectChain,
+		Effect
 	};
 
 	// Convenience Methods
@@ -60,6 +62,12 @@ namespace lmms::Clipboard
 		{
 			case MimeType::StringPair:
 				return "application/x-lmms-stringpair";
+			break;
+			case MimeType::EffectChain:
+				return "application/x-lmms-effect-chain";
+			break;
+			case MimeType::Effect:
+				return "application/x-lmms-effect";
 			break;
 			case MimeType::Default:
 			default:

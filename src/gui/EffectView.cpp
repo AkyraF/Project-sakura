@@ -32,8 +32,12 @@
 #include "EffectView.h"
 #include "DummyEffect.h"
 #include "CaptionMenu.h"
+#include "Clipboard.h"
+#include "EffectChain.h"
 #include "embed.h"
+#include "Engine.h"
 #include "GuiApplication.h"
+#include "Song.h"
 #include "FontHelper.h"
 #include "Knob.h"
 #include "LedCheckBox.h"
@@ -159,6 +163,27 @@ void EffectView::deletePlugin()
 
 
 
+void EffectView::copyEffect()
+{
+	Clipboard::copyString( EffectChain::effectToXml( effect() ), Clipboard::MimeType::Effect );
+}
+
+
+void EffectView::pasteEffectAfter()
+{
+	EffectChain* chain = effect()->effectChain();
+	if( chain == nullptr || !Clipboard::hasFormat( Clipboard::MimeType::Effect ) )
+	{
+		return;
+	}
+
+	if( chain->insertEffectFromXml( Clipboard::getString( Clipboard::MimeType::Effect ), effect() ) != nullptr )
+	{
+		Engine::getSong()->setModified();
+	}
+}
+
+
 void EffectView::contextMenuEvent( QContextMenuEvent * )
 {
 	QPointer<CaptionMenu> contextMenu = new CaptionMenu( model()->displayName(), this );
@@ -168,6 +193,12 @@ void EffectView::contextMenuEvent( QContextMenuEvent * )
 	contextMenu->addAction( embed::getIconPixmap( "arp_down" ),
 						tr( "Move &down" ),
 						this, SLOT(moveDown()));
+	contextMenu->addSeparator();
+	contextMenu->addAction( tr( "&Copy effect" ), this, &EffectView::copyEffect );
+	if( Clipboard::hasFormat( Clipboard::MimeType::Effect ) )
+	{
+		contextMenu->addAction( tr( "Paste effect &after" ), this, &EffectView::pasteEffectAfter );
+	}
 	contextMenu->addSeparator();
 	contextMenu->addAction( embed::getIconPixmap( "cancel" ),
 						tr( "&Remove this plugin" ),

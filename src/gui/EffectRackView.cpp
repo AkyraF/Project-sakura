@@ -27,14 +27,20 @@
 
 #include <QApplication>
 #include <QAction>
+#include <QContextMenuEvent>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QVBoxLayout>
 
+#include "CaptionMenu.h"
+#include "Clipboard.h"
 #include "DeprecationHelper.h"
 #include "EffectSelectDialog.h"
 #include "EffectView.h"
+#include "Engine.h"
 #include "GroupBox.h"
+#include "Song.h"
 
 
 namespace lmms::gui
@@ -151,6 +157,68 @@ void EffectRackView::deletePlugin( EffectView* view )
 }
 
 
+
+
+void EffectRackView::contextMenuEvent( QContextMenuEvent * event )
+{
+	auto* contextMenu = new CaptionMenu( tr( "Effect chain" ), this );
+
+	contextMenu->addAction( tr( "&Copy effect chain" ), this, &EffectRackView::copyEffectChain );
+
+	QAction* pasteChainAction = contextMenu->addAction( tr( "&Paste effect chain" ), this, &EffectRackView::pasteEffectChain );
+	pasteChainAction->setEnabled( Clipboard::hasFormat( Clipboard::MimeType::EffectChain ) );
+
+	if( Clipboard::hasFormat( Clipboard::MimeType::Effect ) )
+	{
+		contextMenu->addAction( tr( "Paste e&ffect" ), this, &EffectRackView::pasteEffect );
+	}
+
+	contextMenu->exec( event->globalPos() );
+	delete contextMenu;
+}
+
+
+void EffectRackView::copyEffectChain()
+{
+	Clipboard::copyString( fxChain()->saveToXml(), Clipboard::MimeType::EffectChain );
+}
+
+
+void EffectRackView::pasteEffectChain()
+{
+	if( !Clipboard::hasFormat( Clipboard::MimeType::EffectChain ) )
+	{
+		return;
+	}
+
+	if( fxChain()->effectCount() > 0 &&
+			QMessageBox::question( this, tr( "Paste effect chain" ),
+				tr( "Replace the %1 current effect(s) with the copied effect chain?" )
+					.arg( fxChain()->effectCount() ),
+				QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel ) != QMessageBox::Yes )
+	{
+		return;
+	}
+
+	if( fxChain()->loadFromXml( Clipboard::getString( Clipboard::MimeType::EffectChain ) ) )
+	{
+		Engine::getSong()->setModified();
+	}
+}
+
+
+void EffectRackView::pasteEffect()
+{
+	if( !Clipboard::hasFormat( Clipboard::MimeType::Effect ) )
+	{
+		return;
+	}
+
+	if( fxChain()->insertEffectFromXml( Clipboard::getString( Clipboard::MimeType::Effect ) ) != nullptr )
+	{
+		Engine::getSong()->setModified();
+	}
+}
 
 
 void EffectRackView::update()
