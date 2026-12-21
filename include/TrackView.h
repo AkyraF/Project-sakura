@@ -100,6 +100,9 @@ public:
 
 	virtual void update();
 
+	// Repaint header widgets to reflect track selection (Ctrl+click name).
+	void updateSelectionVisual();
+
 	// Create a menu for assigning/creating channels for this track
 	// Currently instrument track and sample track supports it
 	virtual QMenu * createMixerMenu(QString title, QString newMixerLabel);

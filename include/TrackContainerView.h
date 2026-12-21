@@ -25,6 +25,9 @@
 #ifndef LMMS_GUI_TRACK_CONTAINER_VIEW_H
 #define LMMS_GUI_TRACK_CONTAINER_VIEW_H
 
+#include <QHash>
+#include <QMap>
+#include <QSet>
 #include <QVector>
 #include <QScrollArea>
 #include <QWidget>
@@ -41,6 +44,7 @@ class QVBoxLayout;
 namespace lmms
 {
 
+class Clip;
 class InstrumentTrack;
 class Track;
 class TrackContainer;
@@ -64,6 +68,7 @@ namespace gui
 {
 
 class TrackView;
+class TrackGroupView;
 
 class TrackContainerView : public QWidget, public ModelView,
 						public JournallingObject,
@@ -130,6 +135,22 @@ public:
 		return( m_trackViews );
 	}
 
+	const QMap<int, TrackGroupView *> & groupViews() const
+	{
+		return m_groupViews;
+	}
+
+	// Track selection (Ctrl+click on track names) for grouping.
+	bool isTrackSelected(const TrackView* tv) const;
+	QList<TrackView*> selectedTrackViews() const;
+	int selectedTrackCount() const
+	{
+		return m_selectedTrackViews.size();
+	}
+	void setTrackSelected(TrackView* tv, bool selected);
+	void toggleTrackSelection(TrackView* tv);
+	void clearTrackSelection();
+
 	void moveTrackView( TrackView * trackView, int indexTo );
 	void moveTrackViewUp( TrackView * trackView );
 	void moveTrackViewDown( TrackView * trackView );
@@ -156,6 +177,14 @@ public slots:
 	lmms::gui::TrackView * createTrackView( lmms::Track * _t );
 	void deleteTrackView( lmms::gui::TrackView * _tv );
 
+	// Track folders / groups.
+	void groupSelectedTracks();
+	void toggleTrackGroup(int groupId);
+	void setTrackGroupCollapsed(int groupId, bool collapsed);
+	void ungroupTracks(int groupId);
+	void renameTrackGroup(int groupId);
+	void refreshGroupViews();
+
 	void dropEvent( QDropEvent * _de ) override;
 	void dragEnterEvent( QDragEnterEvent * _dee ) override;
 
@@ -172,6 +201,12 @@ protected:
 
 
 private:
+	void syncGroupViews();
+	void applyDisplayOrder();
+	TrackView* trackViewForTrack(const Track* track) const;
+	void watchTrack(Track* track);
+	void watchClip(Clip* clip);
+
 	class scrollArea : public QScrollArea
 	{
 	public:
@@ -198,9 +233,15 @@ private:
 
 	RubberBand * m_rubberBand;
 
+	QMap<int, TrackGroupView*> m_groupViews;
+	QSet<TrackView*> m_selectedTrackViews;
+	QSet<const Track*> m_watchedTracks;
+	bool m_clearingAllTracks = false;
+
 signals:
 	void positionChanged( const lmms::TimePos & _pos );
 	void tracksRealigned();
+	void trackSelectionChanged();
 
 
 } ;

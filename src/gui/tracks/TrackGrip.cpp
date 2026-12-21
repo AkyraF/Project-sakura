@@ -75,6 +75,8 @@ void TrackGrip::mousePressEvent(QMouseEvent* m)
 		m->accept();
 		DataFile dataFile(DataFile::Type::DragNDropData);
 		m_trackView->getTrack()->saveState(dataFile, dataFile.content());
+		// A dragged copy is independent and must not join the source group.
+		dataFile.content().firstChild().toElement().removeAttribute("group");
 		new StringPairDrag(
 			QString("track_%1").arg(static_cast<int>(m_trackView->getTrack()->type())),
 			dataFile.toString(),

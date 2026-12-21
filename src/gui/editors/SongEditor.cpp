@@ -456,8 +456,11 @@ void SongEditor::updateRubberband()
 			auto clip = dynamic_cast<ClipView*>(it);
 			if (clip)
 			{
+				const bool hiddenInCollapsedGroup = clip->getTrackView() != nullptr &&
+						clip->getTrackView()->isHidden();
 				auto indexOfTrackView = trackViews().indexOf(clip->getTrackView());
-				bool isBeetweenRubberbandViews = indexOfTrackView >= qMin(m_rubberBandStartTrackview, rubberBandTrackview)
+				bool isBeetweenRubberbandViews = !hiddenInCollapsedGroup &&
+											  indexOfTrackView >= qMin(m_rubberBandStartTrackview, rubberBandTrackview)
 											  && indexOfTrackView <= qMax(m_rubberBandStartTrackview, rubberBandTrackview);
 				bool isBeetweenRubberbandTimePos = clip->getClip()->endPosition() >= qMin(m_rubberbandStartTimePos, rubberbandTimePos)
 											  && clip->getClip()->startPosition() <= qMax(m_rubberbandStartTimePos, rubberbandTimePos);
@@ -949,6 +952,16 @@ void SongEditor::selectAllClips( bool select )
 	QVector<selectableObject *> so = select ? rubberBand()->selectableObjects() : rubberBand()->selectedObjects();
 	for( int i = 0; i < so.count(); ++i )
 	{
+		if (select)
+		{
+			// Clips in collapsed groups are not on screen; don't select them
+			// invisibly.
+			auto clip = dynamic_cast<ClipView*>(so.at(i));
+			if (clip != nullptr && clip->getTrackView() != nullptr && clip->getTrackView()->isHidden())
+			{
+				continue;
+			}
+		}
 		so.at(i)->setSelected( select );
 	}
 }
@@ -1038,9 +1051,32 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	connect(m_addSampleTrackAction, SIGNAL(triggered()), m_editor->m_song, SLOT(addSampleTrack()));
 	connect(m_addAutomationTrackAction, SIGNAL(triggered()), m_editor->m_song, SLOT(addAutomationTrack()));
 
+	m_groupSelectedTracksAction = new QAction(embed::getIconPixmap("add_folder"),
+			tr("Group selected tracks"), this);
+	m_groupSelectedTracksAction->setToolTip(tr("Group the selected tracks into a collapsible folder.\nCtrl+click track names to select two or more tracks."));
+	m_groupSelectedTracksAction->setEnabled(false);
+	connect(m_groupSelectedTracksAction, &QAction::triggered,
+			m_editor, &TrackContainerView::groupSelectedTracks);
+	connect(m_editor, &TrackContainerView::trackSelectionChanged, this, [this]() {
+		const int count = m_editor->selectedTrackCount();
+		m_groupSelectedTracksAction->setEnabled(count >= 2);
+		if (count >= 2)
+		{
+			m_groupSelectedTracksAction->setToolTip(
+					tr("Group the %1 selected tracks into a collapsible folder.").arg(count));
+		}
+		else
+		{
+			m_groupSelectedTracksAction->setToolTip(
+					tr("Group the selected tracks into a collapsible folder.\nCtrl+click track names to select two or more tracks."));
+		}
+	});
+
 	trackActionsToolBar->addAction( m_addPatternTrackAction );
 	trackActionsToolBar->addAction( m_addSampleTrackAction );
 	trackActionsToolBar->addAction( m_addAutomationTrackAction );
+	trackActionsToolBar->addSeparator();
+	trackActionsToolBar->addAction( m_groupSelectedTracksAction );
 
 
 	// Edit actions

@@ -1109,8 +1109,8 @@ void Song::loadProject( const QString & fileName )
 					n += nd.toElement().elementsByTagName("patterntrack").at(0)
 						.toElement().firstChildElement().childNodes().count();
 				}
-				nd=nd.nextSibling();
 			}
+			nd=nd.nextSibling();
 		}
 	}
 

@@ -53,6 +53,17 @@ low-CPU experience on a normal PC (see Performance below).
   Steinberg VST3 SDK — no wrapper processes
 - VST2 hosting via Vestige
 
+## Editing
+- Track groups (folders): Ctrl+click track names to select two or more tracks,
+  then use **Group selected tracks** in the Song Editor toolbar or the track
+  gear menu. Collapsed folder rows show a merged preview of the child tracks'
+  clips and notes without merging the track data; click a folder header to
+  expand or collapse it, right-click it to rename or ungroup.
+- Copy/paste effect chains and individual effects between tracks and mixer
+  channels (right-click an effect rack or effect).
+- Export active tracks to multi-track MIDI (one track per active instrument
+  track), OpenUtau USTX, or VOCALOID4 VSQX from the File menu.
+
 ## Performance / UI
 - Stable, low CPU use: the startup core-pinning bug (a MIDI device keeping
   one CPU core at ~100% for the whole session) is fixed — devices are now
@@ -78,7 +89,7 @@ launch_fork.bat       :: run dist\UtamsSakura.exe
 
 `sync_dist.ps1` assembles a standalone `dist\` (exe renamed
 `UtamsSakura.exe`, runtime DLLs, `plugins\`, `data\`). The distribution
-zip `Utams-Sakura-1.1-win64.zip` is built from `dist\` (config excluded).
+zip `Utams-Sakura-1.2-win64.zip` is built from `dist\` (config excluded).
 
 ## Notes
 - A Sega Genesis chip instrument is included in the source and builds as

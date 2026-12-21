@@ -45,6 +45,7 @@
 #include "Track.h"
 #include "TrackGrip.h"
 #include "TrackContainerView.h"
+#include "TrackLabelButton.h"
 #include "ClipView.h"
 
 
@@ -164,6 +165,18 @@ void TrackView::update()
 }
 
 
+void TrackView::updateSelectionVisual()
+{
+	m_trackOperationsWidget.update();
+	m_trackSettingsWidget.update();
+	for (TrackLabelButton* label : m_trackSettingsWidget.findChildren<TrackLabelButton*>())
+	{
+		label->update();
+	}
+	update();
+}
+
+
 
 
 /*! \brief Create a menu for assigning/creating channels for this track.
@@ -238,8 +251,12 @@ void TrackView::dropEvent( QDropEvent * de )
 		// value contains our XML-data so simply create a
 		// DataFile which does the rest for us...
 		DataFile dataFile( value.toUtf8() );
+		QDomElement trackElement = dataFile.content().firstChild().toElement();
+		// Dropping track data replaces this track's content; its group
+		// membership belongs to this track, not the dragged source.
+		trackElement.removeAttribute("group");
 		Engine::audioEngine()->requestChangeInModel();
-		m_track->restoreState( dataFile.content().firstChild().toElement() );
+		m_track->restoreState( trackElement );
 		Engine::audioEngine()->doneChangeInModel();
 		de->accept();
 	}
@@ -264,6 +281,22 @@ void TrackView::dropEvent( QDropEvent * de )
 void TrackView::mousePressEvent( QMouseEvent * me )
 {
 	const auto pos = position(me);
+
+	const int selectionHeaderWidth = ConfigManager::inst()->value( "ui",
+							"compacttrackbuttons" ).toInt()==1 ?
+		DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT + TRACK_OP_WIDTH_COMPACT :
+		DEFAULT_SETTINGS_WIDGET_WIDTH + TRACK_OP_WIDTH;
+	if (me->button() == Qt::LeftButton && (me->modifiers() & Qt::ControlModifier) &&
+			!(me->modifiers() & Qt::ShiftModifier) && pos.x() <= selectionHeaderWidth)
+	{
+		m_trackContainerView->toggleTrackSelection(this);
+		me->accept();
+		return;
+	}
+	if (me->button() == Qt::LeftButton && !(me->modifiers() & Qt::ControlModifier))
+	{
+		m_trackContainerView->clearTrackSelection();
+	}
 
 	// If previously dragged too small, restore on shift-leftclick
 	if( height() < DEFAULT_TRACK_HEIGHT &&

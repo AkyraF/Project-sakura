@@ -27,7 +27,10 @@
 #include <QCoreApplication>
 #include <QProgressDialog>
 #include <QDomElement>
+#include <QSet>
 #include <QWriteLocker>
+
+#include <algorithm>
 
 #include "AutomationClip.h"
 #include "embed.h"
@@ -75,6 +78,20 @@ void TrackContainer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 	{
 		track->saveState(_doc, _this);
 	}
+	// Save group metadata after the tracks. Tracks reference their group via
+	// their "group" attribute.
+	for (const auto& group : m_trackGroups)
+	{
+		if (group.id < 0)
+		{
+			continue;
+		}
+		QDomElement groupElement = _doc.createElement("trackgroup");
+		groupElement.setAttribute("id", group.id);
+		groupElement.setAttribute("name", group.name);
+		groupElement.setAttribute("collapsed", group.collapsed ? 1 : 0);
+		_this.appendChild(groupElement);
+	}
 	m_tracksMutex.unlock();
 }
 
@@ -105,9 +122,37 @@ void TrackContainer::loadSettings( const QDomElement & _this )
 		}
 	}
 
+	std::vector<TrackGroup> loadedGroups;
+	m_trackGroups.clear();
+	m_nextGroupId = 1;
+	for (Track* track : m_tracks)
+	{
+		if (track != nullptr)
+		{
+			track->m_groupId = -1;
+		}
+	}
+
 	QDomNode node = _this.firstChild();
 	while( !node.isNull() )
 	{
+		if (node.isElement() && node.nodeName() == "trackgroup")
+		{
+			TrackGroup group;
+			group.id = node.toElement().attribute("id", "-1").toInt();
+			group.name = node.toElement().attribute("name");
+			group.collapsed = node.toElement().attribute("collapsed", "0").toInt() != 0;
+			if (group.id >= 0)
+			{
+				if (group.name.trimmed().isEmpty())
+				{
+					group.name = tr("Group %1").arg(group.id);
+				}
+				loadedGroups.push_back(group);
+			}
+			node = node.nextSibling();
+			continue;
+		}
 		if( pd != nullptr )
 		{
 			pd->setValue( pd->value() + 1 );
@@ -141,6 +186,13 @@ void TrackContainer::loadSettings( const QDomElement & _this )
 			Track::create( node.toElement(), this );
 		}
 		node = node.nextSibling();
+	}
+
+	m_trackGroups = loadedGroups;
+	normalizeTrackGroups();
+	if (!m_trackGroups.empty())
+	{
+		emit groupsChanged();
 	}
 
 	if( pd != nullptr )
@@ -203,23 +255,429 @@ void TrackContainer::removeTrack( Track * _track )
 		if (_track->isSolo()) {
 			_track->setSolo(false);
 		}
+		const int groupId = _track->m_groupId;
 		m_tracks.erase(it);
 		lockTracksAccess.unlock();
+
+		bool groupChanged = false;
+		if (groupId >= 0)
+		{
+			groupChanged = cleanupGroup(groupId);
+			groupChanged |= normalizeTrackGroups();
+		}
 
 		if( Engine::getSong() )
 		{
 			Engine::getSong()->setModified();
 		}
 		emit trackRemoved();
+		if (groupChanged)
+		{
+			emit groupsChanged();
+		}
 	}
 }
 
 void TrackContainer::moveTrack(Track* track, int indexTo)
 {
-	m_tracks.erase(std::find(m_tracks.begin(), m_tracks.end(), track));
+	auto it = std::find(m_tracks.begin(), m_tracks.end(), track);
+	if (it == m_tracks.end())
+	{
+		return;
+	}
+	const int oldIndex = static_cast<int>(it - m_tracks.begin());
+	indexTo = std::clamp(indexTo, 0, static_cast<int>(m_tracks.size()) - 1);
+	if (oldIndex == indexTo)
+	{
+		return;
+	}
+
+	const int oldGroupId = track->m_groupId;
+	m_tracks.erase(it);
 	m_tracks.insert(m_tracks.begin() + indexTo, track);
 
+	bool membershipChanged = false;
+	if (m_TrackContainerType == Type::Song)
+	{
+		Track* prev = indexTo > 0 ? m_tracks[indexTo - 1] : nullptr;
+		Track* next = indexTo + 1 < static_cast<int>(m_tracks.size()) ? m_tracks[indexTo + 1] : nullptr;
+
+		int newGroupId = -1;
+		if (prev != nullptr && next != nullptr && prev->m_groupId >= 0 &&
+				prev->m_groupId == next->m_groupId && trackGroup(prev->m_groupId) != nullptr)
+		{
+			// Dropped between two members of the same group: join that group so
+			// the group stays contiguous.
+			newGroupId = prev->m_groupId;
+		}
+		else if (oldGroupId >= 0 && trackGroup(oldGroupId) != nullptr &&
+				((prev != nullptr && prev->m_groupId == oldGroupId) ||
+				 (next != nullptr && next->m_groupId == oldGroupId)))
+		{
+			newGroupId = oldGroupId;
+		}
+
+		if (newGroupId != oldGroupId)
+		{
+			track->m_groupId = newGroupId;
+			membershipChanged = true;
+		}
+		if (oldGroupId >= 0 && oldGroupId != newGroupId)
+		{
+			membershipChanged |= cleanupGroup(oldGroupId);
+		}
+		membershipChanged |= normalizeTrackGroups();
+	}
+
 	emit trackMoved();
+	if (membershipChanged)
+	{
+		emit groupsChanged();
+	}
+}
+
+const TrackContainer::TrackGroup* TrackContainer::trackGroup(int id) const
+{
+	const auto it = std::find_if(m_trackGroups.begin(), m_trackGroups.end(),
+			[id](const TrackGroup& group) { return group.id == id; });
+	return it != m_trackGroups.end() ? &(*it) : nullptr;
+}
+
+TrackContainer::TrackGroup* TrackContainer::trackGroup(int id)
+{
+	const auto it = std::find_if(m_trackGroups.begin(), m_trackGroups.end(),
+			[id](const TrackGroup& group) { return group.id == id; });
+	return it != m_trackGroups.end() ? &(*it) : nullptr;
+}
+
+bool TrackContainer::isTrackInCollapsedGroup(const Track* track) const
+{
+	if (track == nullptr || track->m_groupId < 0)
+	{
+		return false;
+	}
+	const TrackGroup* group = trackGroup(track->m_groupId);
+	return group != nullptr && group->collapsed;
+}
+
+bool TrackContainer::cleanupGroup(int groupId)
+{
+	if (groupId < 0)
+	{
+		return false;
+	}
+	int memberCount = 0;
+	for (Track* track : m_tracks)
+	{
+		if (track != nullptr && track->m_groupId == groupId)
+		{
+			++memberCount;
+		}
+	}
+	if (memberCount >= 2)
+	{
+		return false;
+	}
+	bool changed = false;
+	for (Track* track : m_tracks)
+	{
+		if (track != nullptr && track->m_groupId == groupId)
+		{
+			track->m_groupId = -1;
+			changed = true;
+		}
+	}
+	const auto oldSize = m_trackGroups.size();
+	m_trackGroups.erase(std::remove_if(m_trackGroups.begin(), m_trackGroups.end(),
+			[groupId](const TrackGroup& group) { return group.id == groupId; }),
+			m_trackGroups.end());
+	return changed || m_trackGroups.size() != oldSize;
+}
+
+bool TrackContainer::normalizeTrackGroups()
+{
+	bool changed = false;
+
+	// Remove invalid / duplicate group entries.
+	QSet<int> seenIds;
+	std::vector<TrackGroup> validGroups;
+	for (const auto& group : m_trackGroups)
+	{
+		if (group.id < 0 || seenIds.contains(group.id))
+		{
+			changed = true;
+			continue;
+		}
+		seenIds.insert(group.id);
+		validGroups.push_back(group);
+	}
+	if (validGroups.size() != m_trackGroups.size())
+	{
+		m_trackGroups.swap(validGroups);
+	}
+
+	// A group must have at least two members which are contiguous in the track list.
+	for (auto it = m_trackGroups.begin(); it != m_trackGroups.end(); )
+	{
+		std::vector<int> positions;
+		for (int i = 0; i < static_cast<int>(m_tracks.size()); ++i)
+		{
+			if (m_tracks[i] != nullptr && m_tracks[i]->m_groupId == it->id)
+			{
+				positions.push_back(i);
+			}
+		}
+		bool valid = positions.size() >= 2;
+		if (valid)
+		{
+			for (std::size_t i = 1; i < positions.size(); ++i)
+			{
+				if (positions[i] != positions[i - 1] + 1)
+				{
+					valid = false;
+					break;
+				}
+			}
+		}
+		if (!valid)
+		{
+			for (int pos : positions)
+			{
+				m_tracks[pos]->m_groupId = -1;
+			}
+			it = m_trackGroups.erase(it);
+			changed = true;
+		}
+		else
+		{
+			++it;
+		}
+	}
+
+	// Clear dangling group references.
+	QSet<int> remainingIds;
+	for (const auto& group : m_trackGroups)
+	{
+		remainingIds.insert(group.id);
+	}
+	for (Track* track : m_tracks)
+	{
+		if (track != nullptr && track->m_groupId >= 0 && !remainingIds.contains(track->m_groupId))
+		{
+			track->m_groupId = -1;
+			changed = true;
+		}
+	}
+
+	int maxId = 0;
+	for (const auto& group : m_trackGroups)
+	{
+		maxId = std::max(maxId, group.id);
+	}
+	if (m_nextGroupId <= maxId)
+	{
+		m_nextGroupId = maxId + 1;
+	}
+	return changed;
+}
+
+int TrackContainer::createTrackGroup(const TrackList& selectedTracks, const QString& name, bool collapsed)
+{
+	if (m_TrackContainerType != Type::Song)
+	{
+		return -1;
+	}
+
+	// Collect unique selected tracks in their current order.
+	TrackList members;
+	for (Track* track : m_tracks)
+	{
+		if (track != nullptr &&
+				std::find(selectedTracks.begin(), selectedTracks.end(), track) != selectedTracks.end() &&
+				std::find(members.begin(), members.end(), track) == members.end())
+		{
+			members.push_back(track);
+		}
+	}
+	if (members.size() < 2)
+	{
+		return -1;
+	}
+
+	// Position of the first selected track and removal of all members.
+	std::size_t firstIndex = m_tracks.size();
+	for (std::size_t i = 0; i < m_tracks.size(); ++i)
+	{
+		if (std::find(members.begin(), members.end(), m_tracks[i]) != members.end())
+		{
+			firstIndex = i;
+			break;
+		}
+	}
+	std::size_t insertIndex = 0;
+	for (std::size_t i = 0; i < firstIndex; ++i)
+	{
+		if (std::find(members.begin(), members.end(), m_tracks[i]) == members.end())
+		{
+			++insertIndex;
+		}
+	}
+
+	std::vector<int> oldGroupIds;
+	for (Track* track : members)
+	{
+		if (track->m_groupId >= 0 &&
+				std::find(oldGroupIds.begin(), oldGroupIds.end(), track->m_groupId) == oldGroupIds.end())
+		{
+			oldGroupIds.push_back(track->m_groupId);
+		}
+	}
+	// Detach from old groups.
+	for (Track* track : members)
+	{
+		track->m_groupId = -1;
+	}
+
+	TrackList remaining;
+	remaining.reserve(m_tracks.size() - members.size());
+	for (Track* track : m_tracks)
+	{
+		if (std::find(members.begin(), members.end(), track) == members.end())
+		{
+			remaining.push_back(track);
+		}
+	}
+	remaining.insert(remaining.begin() + static_cast<std::ptrdiff_t>(insertIndex), members.begin(), members.end());
+	m_tracks.swap(remaining);
+
+	for (int oldId : oldGroupIds)
+	{
+		cleanupGroup(oldId);
+	}
+
+	int id = m_nextGroupId++;
+	while (trackGroup(id) != nullptr)
+	{
+		id = m_nextGroupId++;
+	}
+	TrackGroup group;
+	group.id = id;
+	group.name = name.trimmed().isEmpty() ? tr("Group %1").arg(id) : name.trimmed();
+	group.collapsed = collapsed;
+	m_trackGroups.push_back(group);
+	for (Track* track : members)
+	{
+		track->m_groupId = id;
+	}
+	normalizeTrackGroups();
+
+	if (Engine::getSong() != nullptr)
+	{
+		Engine::getSong()->setModified();
+	}
+	emit groupsChanged();
+	emit trackMoved();
+	return id;
+}
+
+bool TrackContainer::addTrackToGroup(Track* track, int groupId)
+{
+	if (m_TrackContainerType != Type::Song || track == nullptr || trackGroup(groupId) == nullptr)
+	{
+		return false;
+	}
+	if (track->m_groupId == groupId)
+	{
+		return true;
+	}
+	const auto it = std::find(m_tracks.begin(), m_tracks.end(), track);
+	if (it == m_tracks.end())
+	{
+		return false;
+	}
+	const int index = static_cast<int>(it - m_tracks.begin());
+	Track* prev = index > 0 ? m_tracks[index - 1] : nullptr;
+	Track* next = index + 1 < static_cast<int>(m_tracks.size()) ? m_tracks[index + 1] : nullptr;
+	const bool adjacent = (prev != nullptr && prev->m_groupId == groupId) ||
+			(next != nullptr && next->m_groupId == groupId);
+	if (!adjacent)
+	{
+		return false;
+	}
+
+	const int oldGroupId = track->m_groupId;
+	track->m_groupId = groupId;
+	if (oldGroupId >= 0)
+	{
+		// Removing the track from its previous group (e.g. if it was
+		// temporarily pulled into another group while being moved).
+		cleanupGroup(oldGroupId);
+	}
+	normalizeTrackGroups();
+	if (Engine::getSong() != nullptr)
+	{
+		Engine::getSong()->setModified();
+	}
+	emit groupsChanged();
+	return track->m_groupId == groupId;
+}
+
+void TrackContainer::ungroupTracks(int groupId)
+{
+	if (trackGroup(groupId) == nullptr)
+	{
+		return;
+	}
+	for (Track* track : m_tracks)
+	{
+		if (track != nullptr && track->m_groupId == groupId)
+		{
+			track->m_groupId = -1;
+		}
+	}
+	m_trackGroups.erase(std::remove_if(m_trackGroups.begin(), m_trackGroups.end(),
+			[groupId](const TrackGroup& group) { return group.id == groupId; }),
+			m_trackGroups.end());
+	if (Engine::getSong() != nullptr)
+	{
+		Engine::getSong()->setModified();
+	}
+	emit groupsChanged();
+}
+
+void TrackContainer::setTrackGroupCollapsed(int groupId, bool collapsed)
+{
+	TrackGroup* group = trackGroup(groupId);
+	if (group == nullptr || group->collapsed == collapsed)
+	{
+		return;
+	}
+	group->collapsed = collapsed;
+	if (Engine::getSong() != nullptr)
+	{
+		Engine::getSong()->setModified();
+	}
+	emit groupsChanged();
+}
+
+void TrackContainer::setTrackGroupName(int groupId, const QString& name)
+{
+	TrackGroup* group = trackGroup(groupId);
+	if (group == nullptr)
+	{
+		return;
+	}
+	const QString trimmed = name.trimmed();
+	if (trimmed.isEmpty() || group->name == trimmed)
+	{
+		return;
+	}
+	group->name = trimmed;
+	if (Engine::getSong() != nullptr)
+	{
+		Engine::getSong()->setModified();
+	}
+	emit groupsChanged();
 }
 
 
@@ -233,6 +691,16 @@ void TrackContainer::updateAfterTrackAdd()
 
 void TrackContainer::clearAllTracks()
 {
+	for (Track* track : m_tracks)
+	{
+		if (track != nullptr)
+		{
+			track->m_groupId = -1;
+		}
+	}
+	m_trackGroups.clear();
+	m_nextGroupId = 1;
+
 	//m_tracksMutex.lockForWrite();
 	while (!m_tracks.empty())
 	{

@@ -197,6 +197,15 @@ public:
 	
 	BoolModel* getMutedModel();
 
+	int groupId() const
+	{
+		return m_groupId;
+	}
+	bool isGrouped() const
+	{
+		return m_groupId >= 0;
+	}
+
 public slots:
 	virtual void setName(const QString& newName);
 
@@ -230,7 +239,10 @@ private:
 	
 	std::optional<QColor> m_color;
 
+	int m_groupId = -1;
+
 	friend class gui::TrackView;
+	friend class TrackContainer;
 
 
 signals:

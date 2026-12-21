@@ -27,6 +27,7 @@
 #include "TrackLabelButton.h"
 
 #include <QMouseEvent>
+#include <QPainter>
 
 #include "ConfigManager.h"
 #include "DeprecationHelper.h"
@@ -34,6 +35,7 @@
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "RenameDialog.h"
+#include "TrackContainerView.h"
 #include "TrackRenameLineEdit.h"
 #include "TrackView.h"
 #include "Track.h"
@@ -162,8 +164,22 @@ void TrackLabelButton::mousePressEvent( QMouseEvent * _me )
 	{
 		rename();
 	}
+	else if( _me->button() == Qt::LeftButton &&
+			(_me->modifiers() & Qt::ControlModifier) )
+	{
+		// Ctrl+click toggles this track in the group selection without
+		// opening the instrument window or starting a rename.
+		m_trackView->trackContainerView()->toggleTrackSelection(m_trackView);
+		m_buttonRect = QRect();
+		_me->accept();
+	}
 	else
 	{
+		if (_me->button() == Qt::LeftButton &&
+				m_trackView->trackContainerView()->selectedTrackCount() > 0)
+		{
+			m_trackView->trackContainerView()->clearTrackSelection();
+		}
 		m_buttonRect = QRect( this->mapToGlobal( pos() ), size() );
 		_me->ignore();
 	}
@@ -216,6 +232,15 @@ void TrackLabelButton::paintEvent(QPaintEvent* pe)
 		}
 	}
 	QToolButton::paintEvent(pe);
+
+	if (m_trackView->trackContainerView()->isTrackSelected(m_trackView))
+	{
+		QPainter p(this);
+		p.fillRect(rect(), QColor(59, 177, 239, 38));
+		p.setPen(QPen(QColor("#69cdfa"), 1));
+		p.setBrush(Qt::NoBrush);
+		p.drawRect(rect().adjusted(0, 0, -1, -1));
+	}
 }
 
 

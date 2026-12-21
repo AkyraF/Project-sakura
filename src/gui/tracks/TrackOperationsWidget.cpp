@@ -45,6 +45,7 @@
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "Track.h"
+#include "TrackContainer.h"
 #include "TrackContainerView.h"
 #include "TrackGrip.h"
 #include "TrackView.h"
@@ -131,6 +132,11 @@ void TrackOperationsWidget::paintEvent(QPaintEvent*)
 	QPainter p( this );
 
 	p.fillRect(rect(), palette().brush(QPalette::Window));
+	if (m_trackView->trackContainerView()->isTrackSelected(m_trackView))
+	{
+		p.fillRect(rect(), QColor(59, 177, 239, 46));
+		p.fillRect(QRect(0, 0, 4, height()), QColor(105, 205, 250));
+	}
 }
 
 
@@ -175,16 +181,34 @@ bool TrackOperationsWidget::confirmRemoval()
 void TrackOperationsWidget::cloneTrack()
 {
 	TrackContainerView *tcView = m_trackView->trackContainerView();
+	const int sourceGroupId = m_trackView->getTrack()->groupId();
 
 	Track *newTrack = m_trackView->getTrack()->clone();
 	TrackView *newTrackView = tcView->createTrackView( newTrack );
 
-	int index = tcView->trackViews().indexOf( m_trackView );
-	int i = tcView->trackViews().size();
-	while ( i != index + 1 )
+	const int index = tcView->trackViews().indexOf( m_trackView );
+	if (m_trackView->getTrack()->type() == Track::Type::Pattern)
 	{
-		tcView->moveTrackView( newTrackView, i - 1 );
-		i--;
+		// Pattern tracks carry a pattern index that has to be swapped across
+		// every crossed track, so keep the step-by-step bubble move.
+		int i = tcView->trackViews().size();
+		while ( i != index + 1 )
+		{
+			tcView->moveTrackView( newTrackView, i - 1 );
+			i--;
+		}
+	}
+	else if (index + 1 < tcView->trackViews().size())
+	{
+		// One direct move is enough for all other track types and avoids
+		// repeated relayouts in large projects.
+		tcView->moveTrackView(newTrackView, index + 1);
+	}
+
+	if (sourceGroupId >= 0)
+	{
+		// Cloning a track inside a folder keeps the clone in that folder.
+		tcView->model()->addTrackToGroup(newTrack, sourceGroupId);
 	}
 
 	if (m_soloBtn->model()->value())
@@ -214,6 +238,42 @@ void TrackOperationsWidget::removeTrack()
 	if (confirmRemoval())
 	{
 		emit trackRemovalScheduled(m_trackView);
+	}
+}
+
+
+void TrackOperationsWidget::groupSelectedTracks()
+{
+	m_trackView->trackContainerView()->groupSelectedTracks();
+}
+
+
+void TrackOperationsWidget::toggleCurrentTrackGroup()
+{
+	const auto track = m_trackView->getTrack();
+	if (track != nullptr && track->groupId() >= 0)
+	{
+		m_trackView->trackContainerView()->toggleTrackGroup(track->groupId());
+	}
+}
+
+
+void TrackOperationsWidget::renameCurrentTrackGroup()
+{
+	const auto track = m_trackView->getTrack();
+	if (track != nullptr && track->groupId() >= 0)
+	{
+		m_trackView->trackContainerView()->renameTrackGroup(track->groupId());
+	}
+}
+
+
+void TrackOperationsWidget::ungroupCurrentTrackGroup()
+{
+	const auto track = m_trackView->getTrack();
+	if (track != nullptr && track->groupId() >= 0)
+	{
+		m_trackView->trackContainerView()->ungroupTracks(track->groupId());
 	}
 }
 
@@ -278,6 +338,32 @@ void TrackOperationsWidget::updateMenu()
 	toMenu->addAction( embed::getIconPixmap( "cancel", 16, 16 ),
 						tr( "Remove this track" ),
 						this, SLOT(removeTrack()));
+
+	TrackContainerView* tcv = m_trackView->trackContainerView();
+	if (tcv->model()->type() == TrackContainer::Type::Song)
+	{
+		toMenu->addSeparator();
+		QAction* groupAction = toMenu->addAction(embed::getIconPixmap("add_folder"),
+				tr("Group selected tracks"), this, SLOT(groupSelectedTracks()));
+		groupAction->setEnabled(tcv->selectedTrackCount() >= 2);
+		groupAction->setToolTip(tr("Ctrl+click track names to select two or more tracks, then group them into a collapsible folder."));
+
+		const Track* track = m_trackView->getTrack();
+		const TrackContainer::TrackGroup* group =
+				track != nullptr && track->groupId() >= 0 ? tcv->model()->trackGroup(track->groupId()) : nullptr;
+		if (group != nullptr)
+		{
+			toMenu->addAction(embed::getIconPixmap(group->collapsed ? "open_branch" : "closed_branch"),
+					group->collapsed ? tr("Expand group \"%1\"").arg(group->name)
+									 : tr("Collapse group \"%1\"").arg(group->name),
+					this, SLOT(toggleCurrentTrackGroup()));
+			toMenu->addAction(embed::getIconPixmap("edit_rename"), tr("Rename group..."),
+					this, SLOT(renameCurrentTrackGroup()));
+			toMenu->addAction(embed::getIconPixmap("cancel"), tr("Ungroup"),
+					this, SLOT(ungroupCurrentTrackGroup()));
+		}
+		toMenu->addSeparator();
+	}
 
 	if( ! m_trackView->trackContainerView()->fixedClips() )
 	{

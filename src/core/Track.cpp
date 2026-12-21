@@ -167,6 +167,11 @@ Track* Track::clone()
 	QDomElement parent = doc.createElement("clonedtrack");
 	saveState(doc, parent);
 	Track* t = create(parent.firstChild().toElement(), m_trackContainer);
+	if( t != nullptr )
+	{
+		// A clone is a new independent track, it does not join the source group.
+		t->m_groupId = -1;
+	}
 
 	AutomationClip::resolveAllIDs();
 	return t;
@@ -206,6 +211,11 @@ void Track::saveTrack(QDomDocument& doc, QDomElement& element, bool presetMode)
 	if (m_color.has_value())
 	{
 		element.setAttribute("color", m_color->name());
+	}
+
+	if (!presetMode && m_groupId >= 0)
+	{
+		element.setAttribute("group", m_groupId);
 	}
 	
 	QDomElement tsDe = doc.createElement( nodeName() );
@@ -258,6 +268,15 @@ void Track::loadTrack(const QDomElement& element, bool presetMode)
 	if (element.hasAttribute("color"))
 	{
 		setColor(QColor{element.attribute("color")});
+	}
+
+	if (!presetMode)
+	{
+		m_groupId = element.attribute("group", "-1").toInt();
+		if (m_groupId < 0)
+		{
+			m_groupId = -1;
+		}
 	}
 
 	if (presetMode)

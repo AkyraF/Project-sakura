@@ -25,10 +25,17 @@
 #include "TrackContainerView.h"
 
 
+#include <QInputDialog>
 #include <QLayout>
+#include <QLineEdit>
 #include <QScrollBar>
 #include <QWheelEvent>
 
+#include <algorithm>
+
+#include "Clip.h"
+#include "Track.h"
+#include "TrackGroupView.h"
 #include "TrackContainer.h"
 #include "AudioEngine.h"
 #include "DataFile.h"
@@ -118,6 +125,8 @@ TrackContainerView::TrackContainerView( TrackContainer * _tc ) :
 	connect( m_tc, SIGNAL(trackAdded(lmms::Track*)),
 			this, SLOT(createTrackView(lmms::Track*)),
 			Qt::QueuedConnection );
+	connect( m_tc, &TrackContainer::groupsChanged,
+			this, &TrackContainerView::realignTracks );
 }
 
 
@@ -125,10 +134,17 @@ TrackContainerView::TrackContainerView( TrackContainer * _tc ) :
 
 TrackContainerView::~TrackContainerView()
 {
+	m_clearingAllTracks = true;
 	while( !m_trackViews.empty() )
 	{
 		delete m_trackViews.takeLast();
 	}
+	for (TrackGroupView* groupView : m_groupViews)
+	{
+		m_scrollLayout->removeWidget(groupView);
+		delete groupView;
+	}
+	m_groupViews.clear();
 }
 
 
@@ -155,7 +171,6 @@ void TrackContainerView::loadSettings( const QDomElement & _this )
 TrackView * TrackContainerView::addTrackView( TrackView * _tv )
 {
 	m_trackViews.push_back( _tv );
-	m_scrollLayout->addWidget( _tv );
 	connect(this, &TrackContainerView::positionChanged,
 		_tv->getTrackContentWidget(), &TrackContentWidget::changePosition);
 	realignTracks();
@@ -174,8 +189,18 @@ void TrackContainerView::removeTrackView( TrackView * _tv )
 
 		disconnect(_tv->getTrackContentWidget());
 		m_scrollLayout->removeWidget( _tv );
+		const bool wasSelected = m_selectedTrackViews.contains(_tv);
+		m_selectedTrackViews.remove(_tv);
+		(void)wasSelected;
 
-		realignTracks();
+		if (!m_clearingAllTracks)
+		{
+			realignTracks();
+		}
+		if (wasSelected)
+		{
+			emit trackSelectionChanged();
+		}
 		if( Engine::getSong() )
 		{
 			Engine::getSong()->setModified();
@@ -188,22 +213,25 @@ void TrackContainerView::removeTrackView( TrackView * _tv )
 
 void TrackContainerView::moveTrackView( TrackView * trackView, int indexTo )
 {
+	if (trackView == nullptr)
+	{
+		return;
+	}
+	const int indexFrom = m_trackViews.indexOf(trackView);
+	if (indexFrom < 0 || m_trackViews.isEmpty())
+	{
+		return;
+	}
 	// Can't move out of bounds
-	if ( indexTo >= m_trackViews.size() || indexTo < 0 ) { return; }
+	indexTo = std::clamp(indexTo, 0, static_cast<int>(m_trackViews.size()) - 1);
 
 	// Does not need to move to itself
-	int indexFrom = m_trackViews.indexOf( trackView );
 	if ( indexFrom == indexTo ) { return; }
 
 	PatternTrack::swapPatternTracks( trackView->getTrack(),
 			m_trackViews[indexTo]->getTrack() );
 
 	m_tc->moveTrack(trackView->getTrack(), indexTo);
-
-	m_scrollLayout->removeWidget( trackView );
-	m_scrollLayout->insertWidget( indexTo, trackView );
-
-	m_trackViews.move( indexFrom, indexTo );
 
 	realignTracks();
 }
@@ -233,21 +261,271 @@ void TrackContainerView::scrollToTrackView( TrackView * _tv )
 	if (!m_trackViews.contains(_tv))
 	{
 		qWarning("TrackContainerView::scrollToTrackView: TrackView is not owned by this");
+		return;
+	}
+	QWidget* target = _tv;
+	if (_tv->isHidden())
+	{
+		const int groupId = _tv->getTrack() != nullptr ? _tv->getTrack()->groupId() : -1;
+		if (auto* groupView = m_groupViews.value(groupId, nullptr))
+		{
+			target = groupView;
+		}
+	}
+	int currentScrollTop = m_scrollArea->verticalScrollBar()->value();
+	int scrollAreaHeight = m_scrollArea->size().height();
+	int trackViewTop = target->pos().y();
+	int trackViewBottom = trackViewTop + target->size().height();
+
+	// displayed_location = widget_location - currentScrollTop
+	// want to make sure that the widget top has displayed location > 0,
+	// and widget bottom < scrollAreaHeight
+	// trackViewTop - scrollY > 0 && trackViewBottom - scrollY < scrollAreaHeight
+	// therefore scrollY < trackViewTop && scrollY > trackViewBottom - scrollAreaHeight
+	int newScroll = std::max( trackViewBottom-scrollAreaHeight, std::min(currentScrollTop, trackViewTop) );
+	m_scrollArea->verticalScrollBar()->setValue(newScroll);
+}
+
+
+
+
+TrackView* TrackContainerView::trackViewForTrack(const Track* track) const
+{
+	for (TrackView* trackView : m_trackViews)
+	{
+		if (trackView->getTrack() == track)
+		{
+			return trackView;
+		}
+	}
+	return nullptr;
+}
+
+
+
+
+void TrackContainerView::syncGroupViews()
+{
+	if (m_clearingAllTracks)
+	{
+		return;
+	}
+
+	// Keep the TrackView list in model order (grouping/moving reorders tracks).
+	if (m_tc->type() == TrackContainer::Type::Song)
+	{
+		QHash<const Track*, TrackView*> viewsByTrack;
+		viewsByTrack.reserve(static_cast<int>(m_trackViews.size()));
+		for (TrackView* view : m_trackViews)
+		{
+			if (view != nullptr && view->getTrack() != nullptr)
+			{
+				viewsByTrack.insert(view->getTrack(), view);
+			}
+		}
+		QList<TrackView*> ordered;
+		ordered.reserve(m_trackViews.size());
+		QSet<TrackView*> added;
+		for (Track* track : m_tc->tracks())
+		{
+			if (TrackView* view = viewsByTrack.value(track, nullptr))
+			{
+				if (!added.contains(view))
+				{
+					ordered.append(view);
+					added.insert(view);
+				}
+			}
+		}
+		for (TrackView* view : m_trackViews)
+		{
+			if (!added.contains(view))
+			{
+				ordered.append(view);
+				added.insert(view);
+			}
+		}
+		if (ordered != m_trackViews)
+		{
+			m_trackViews = ordered;
+		}
+	}
+
+	QSet<int> currentIds;
+	if (m_tc->type() == TrackContainer::Type::Song)
+	{
+		for (const auto& group : m_tc->trackGroups())
+		{
+			currentIds.insert(group.id);
+		}
+	}
+
+	for (auto it = m_groupViews.begin(); it != m_groupViews.end(); )
+	{
+		if (!currentIds.contains(it.key()))
+		{
+			TrackGroupView* groupView = it.value();
+			m_scrollLayout->removeWidget(groupView);
+			delete groupView;
+			it = m_groupViews.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+
+	for (const auto& group : m_tc->trackGroups())
+	{
+		if (!m_groupViews.contains(group.id))
+		{
+			auto* groupView = new TrackGroupView(this, group.id);
+			m_groupViews.insert(group.id, groupView);
+			connect(this, &TrackContainerView::positionChanged, groupView,
+					[groupView](const TimePos&) { groupView->updatePosition(); });
+		}
+		m_groupViews.value(group.id)->refresh();
+	}
+}
+
+
+
+
+void TrackContainerView::applyDisplayOrder()
+{
+	if (m_clearingAllTracks)
+	{
+		return;
+	}
+
+	QList<QWidget*> desired;
+	QSet<int> addedGroups;
+	QHash<const Track*, TrackView*> viewsByTrack;
+	viewsByTrack.reserve(static_cast<int>(m_trackViews.size()));
+	for (TrackView* view : m_trackViews)
+	{
+		if (view != nullptr && view->getTrack() != nullptr)
+		{
+			viewsByTrack.insert(view->getTrack(), view);
+		}
+	}
+	if (m_tc->type() == TrackContainer::Type::Song)
+	{
+		for (Track* track : m_tc->tracks())
+		{
+			if (track == nullptr)
+			{
+				continue;
+			}
+			const int groupId = track->groupId();
+			TrackGroupView* groupView = groupId >= 0 ? m_groupViews.value(groupId, nullptr) : nullptr;
+			const TrackContainer::TrackGroup* group = groupId >= 0 ? m_tc->trackGroup(groupId) : nullptr;
+			if (groupView != nullptr && group != nullptr)
+			{
+				if (!addedGroups.contains(groupId))
+				{
+					desired.append(groupView);
+					addedGroups.insert(groupId);
+				}
+				if (group->collapsed)
+				{
+					continue;
+				}
+			}
+			if (TrackView* trackView = viewsByTrack.value(track, nullptr))
+			{
+				desired.append(trackView);
+			}
+		}
 	}
 	else
 	{
-		int currentScrollTop = m_scrollArea->verticalScrollBar()->value();
-		int scrollAreaHeight = m_scrollArea->size().height();
-		int trackViewTop = _tv->pos().y();
-		int trackViewBottom = trackViewTop + _tv->size().height();
+		for (TrackView* trackView : m_trackViews)
+		{
+			desired.append(trackView);
+		}
+	}
 
-		// displayed_location = widget_location - currentScrollTop
-		// want to make sure that the widget top has displayed location > 0,
-		// and widget bottom < scrollAreaHeight
-		// trackViewTop - scrollY > 0 && trackViewBottom - scrollY < scrollAreaHeight
-		// therefore scrollY < trackViewTop && scrollY > trackViewBottom - scrollAreaHeight
-		int newScroll = std::max( trackViewBottom-scrollAreaHeight, std::min(currentScrollTop, trackViewTop) );
-		m_scrollArea->verticalScrollBar()->setValue(newScroll);
+	// Only rebuild the layout when the order/contents actually changed. During
+	// resizes and frequent realigns this avoids detaching and re-attaching
+	// every track widget (important with 100+ tracks).
+	bool sameOrder = m_scrollLayout->count() == desired.size();
+	if (sameOrder)
+	{
+		for (int i = 0; i < desired.size(); ++i)
+		{
+			if (m_scrollLayout->itemAt(i)->widget() != desired.at(i))
+			{
+				sameOrder = false;
+				break;
+			}
+		}
+	}
+	if (!sameOrder)
+	{
+		while (QLayoutItem* item = m_scrollLayout->takeAt(0))
+		{
+			delete item;
+		}
+		for (QWidget* widget : desired)
+		{
+			m_scrollLayout->addWidget(widget);
+		}
+	}
+
+	QSet<QWidget*> desiredSet;
+	desiredSet.reserve(desired.size());
+	for (QWidget* widget : desired)
+	{
+		desiredSet.insert(widget);
+	}
+
+	for (TrackView* trackView : m_trackViews)
+	{
+		const bool shouldShow = desiredSet.contains(trackView);
+		const bool isHidden = trackView->isHidden();
+		if (shouldShow != !isHidden)
+		{
+			if (shouldShow)
+			{
+				trackView->getTrackContentWidget()->updateBackground();
+				trackView->getTrackContentWidget()->changePosition();
+				trackView->show();
+			}
+			else
+			{
+				trackView->hide();
+			}
+		}
+	}
+	for (TrackGroupView* groupView : m_groupViews)
+	{
+		const bool shouldShow = desiredSet.contains(groupView);
+		const bool isHidden = groupView->isHidden();
+		if (shouldShow != !isHidden)
+		{
+			groupView->setVisible(shouldShow);
+		}
+	}
+
+	// Hide any widget which is still parented to the scroll content but no
+	// longer part of the layout (defensive).
+	QWidget* content = m_scrollArea->widget();
+	if (content != nullptr)
+	{
+		const auto children = content->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly);
+		for (QWidget* widget : children)
+		{
+			if (!desiredSet.contains(widget) && !widget->isHidden())
+			{
+				widget->hide();
+			}
+		}
+	}
+
+	if (!sameOrder)
+	{
+		m_scrollLayout->activate();
 	}
 }
 
@@ -256,13 +534,84 @@ void TrackContainerView::scrollToTrackView( TrackView * _tv )
 
 void TrackContainerView::realignTracks()
 {
-	for (const auto& trackView : m_trackViews)
+	if (m_clearingAllTracks)
 	{
-		trackView->show();
-		trackView->update();
+		return;
+	}
+	syncGroupViews();
+	applyDisplayOrder();
+
+	for (TrackView* trackView : m_trackViews)
+	{
+		if (!trackView->isHidden())
+		{
+			trackView->update();
+		}
+	}
+	for (TrackGroupView* groupView : m_groupViews)
+	{
+		groupView->update();
 	}
 
 	emit tracksRealigned();
+}
+
+
+
+
+void TrackContainerView::watchClip(Clip* clip)
+{
+	if (clip == nullptr)
+	{
+		return;
+	}
+	connect(clip, &Model::dataChanged, this, &TrackContainerView::refreshGroupViews);
+	connect(clip, &Clip::positionChanged, this, &TrackContainerView::refreshGroupViews);
+	connect(clip, &Clip::lengthChanged, this, &TrackContainerView::refreshGroupViews);
+	connect(clip, &Clip::colorChanged, this, &TrackContainerView::refreshGroupViews);
+	connect(clip, &Clip::destroyedClip, this, &TrackContainerView::refreshGroupViews);
+}
+
+
+
+
+void TrackContainerView::watchTrack(Track* track)
+{
+	if (track == nullptr || m_tc->type() != TrackContainer::Type::Song)
+	{
+		return;
+	}
+	if (m_watchedTracks.contains(track))
+	{
+		return;
+	}
+	m_watchedTracks.insert(track);
+	connect(track, &Track::destroyedTrack, this, [this, track]() { m_watchedTracks.remove(track); });
+	connect(track, &Track::colorChanged, this, &TrackContainerView::refreshGroupViews);
+	connect(track, &Track::nameChanged, this, &TrackContainerView::refreshGroupViews);
+	if (track->getMutedModel() != nullptr)
+	{
+		connect(track->getMutedModel(), &Model::dataChanged, this, &TrackContainerView::refreshGroupViews);
+	}
+	connect(track, &Track::clipAdded, this, [this](Clip* clip) {
+		watchClip(clip);
+		refreshGroupViews();
+	});
+	for (Clip* clip : track->getClips())
+	{
+		watchClip(clip);
+	}
+}
+
+
+
+
+void TrackContainerView::refreshGroupViews()
+{
+	for (TrackGroupView* groupView : m_groupViews)
+	{
+		groupView->invalidatePreview();
+	}
 }
 
 
@@ -278,7 +627,9 @@ TrackView * TrackContainerView::createTrackView( Track * _t )
 		if (trackView->getTrack() == _t) { return trackView; }
 	}
 
-	return _t->createView( this );
+	TrackView* view = _t->createView( this );
+	watchTrack(_t);
+	return view;
 }
 
 
@@ -287,6 +638,10 @@ TrackView * TrackContainerView::createTrackView( Track * _t )
 void TrackContainerView::deleteTrackView( TrackView * _tv )
 {
 	//m_tc->addJournalCheckPoint();
+	if (_tv == nullptr)
+	{
+		return;
+	}
 
 	Track * t = _tv->getTrack();
 	removeTrackView( _tv );
@@ -295,6 +650,11 @@ void TrackContainerView::deleteTrackView( TrackView * _tv )
 	Engine::audioEngine()->requestChangeInModel();
 	delete t;
 	Engine::audioEngine()->doneChangeInModel();
+
+	if (!m_clearingAllTracks)
+	{
+		realignTracks();
+	}
 }
 
 
@@ -303,18 +663,19 @@ void TrackContainerView::deleteTrackView( TrackView * _tv )
 const TrackView * TrackContainerView::trackViewAt( const int _y ) const
 {
 	const int abs_y = _y + m_scrollArea->verticalScrollBar()->value();
-	int y_cnt = 0;
-
-//	debug code
-//	qDebug( "abs_y %d", abs_y );
-
-	for (const auto& trackView : m_trackViews)
+	for (TrackView* trackView : m_trackViews)
 	{
-		const int y_cnt1 = y_cnt;
-		y_cnt += trackView->height();
-		if (abs_y >= y_cnt1 && abs_y < y_cnt) { return trackView; }
+		if (trackView->isHidden())
+		{
+			continue;
+		}
+		const int top = trackView->y();
+		if (abs_y >= top && abs_y < top + trackView->height())
+		{
+			return trackView;
+		}
 	}
-	return( nullptr );
+	return nullptr;
 }
 
 
@@ -340,10 +701,17 @@ void TrackContainerView::setPixelsPerBar( int ppb )
 {
 	m_ppb = ppb;
 
-	// tell all TrackContentWidgets to update their background tile pixmap
+	// tell all visible TrackContentWidgets to update their background tile pixmap
 	for (const auto& trackView : m_trackViews)
 	{
-		trackView->getTrackContentWidget()->updateBackground();
+		if (!trackView->isHidden())
+		{
+			trackView->getTrackContentWidget()->updateBackground();
+		}
+	}
+	for (TrackGroupView* groupView : m_groupViews)
+	{
+		groupView->update();
 	}
 }
 
@@ -352,12 +720,27 @@ void TrackContainerView::setPixelsPerBar( int ppb )
 
 void TrackContainerView::clearAllTracks()
 {
+	m_clearingAllTracks = true;
+	const bool hadSelection = !m_selectedTrackViews.isEmpty();
+	m_selectedTrackViews.clear();
 	while( !m_trackViews.empty() )
 	{
 		TrackView * tv = m_trackViews.takeLast();
 		Track * t = tv->getTrack();
 		delete tv;
 		delete t;
+	}
+	for (TrackGroupView* groupView : m_groupViews)
+	{
+		m_scrollLayout->removeWidget(groupView);
+		delete groupView;
+	}
+	m_groupViews.clear();
+	m_watchedTracks.clear();
+	m_clearingAllTracks = false;
+	if (hadSelection)
+	{
+		emit trackSelectionChanged();
 	}
 }
 
@@ -437,7 +820,9 @@ void TrackContainerView::dropEvent( QDropEvent * _de )
 	else if( type.left( 6 ) == "track_" )
 	{
 		DataFile dataFile( value.toUtf8() );
-		Track::create( dataFile.content().firstChild().toElement(), m_tc );
+		QDomElement trackElement = dataFile.content().firstChild().toElement();
+		trackElement.removeAttribute("group");
+		Track::create( trackElement, m_tc );
 		_de->accept();
 	}
 }
@@ -483,11 +868,183 @@ void TrackContainerView::scrollArea::wheelEvent( QWheelEvent * _we )
 unsigned int TrackContainerView::totalHeightOfTracks() const
 {
 	unsigned int heightSum = 0;
-	for (auto & trackView : m_trackViews)
+	for (TrackView* trackView : m_trackViews)
 	{
-		heightSum += trackView->getTrack()->getHeight();
+		if (!trackView->isHidden())
+		{
+			heightSum += trackView->height();
+		}
+	}
+	for (TrackGroupView* groupView : m_groupViews)
+	{
+		if (!groupView->isHidden())
+		{
+			heightSum += groupView->height();
+		}
 	}
 	return heightSum;
+}
+
+
+
+
+bool TrackContainerView::isTrackSelected(const TrackView* tv) const
+{
+	return m_selectedTrackViews.contains(const_cast<TrackView*>(tv));
+}
+
+
+
+
+QList<TrackView*> TrackContainerView::selectedTrackViews() const
+{
+	QList<TrackView*> result;
+	for (TrackView* trackView : m_trackViews)
+	{
+		if (m_selectedTrackViews.contains(trackView))
+		{
+			result.append(trackView);
+		}
+	}
+	return result;
+}
+
+
+
+
+void TrackContainerView::setTrackSelected(TrackView* tv, bool selected)
+{
+	if (tv == nullptr)
+	{
+		return;
+	}
+	const bool isSelected = m_selectedTrackViews.contains(tv);
+	if (isSelected == selected)
+	{
+		return;
+	}
+	if (selected)
+	{
+		m_selectedTrackViews.insert(tv);
+	}
+	else
+	{
+		m_selectedTrackViews.remove(tv);
+	}
+	tv->updateSelectionVisual();
+	emit trackSelectionChanged();
+}
+
+
+
+
+void TrackContainerView::toggleTrackSelection(TrackView* tv)
+{
+	if (tv == nullptr)
+	{
+		return;
+	}
+	setTrackSelected(tv, !m_selectedTrackViews.contains(tv));
+}
+
+
+
+
+void TrackContainerView::clearTrackSelection()
+{
+	if (m_selectedTrackViews.isEmpty())
+	{
+		return;
+	}
+	const QList<TrackView*> selected = m_selectedTrackViews.values();
+	m_selectedTrackViews.clear();
+	for (TrackView* tv : selected)
+	{
+		if (tv != nullptr)
+		{
+			tv->updateSelectionVisual();
+		}
+	}
+	emit trackSelectionChanged();
+}
+
+
+
+
+void TrackContainerView::groupSelectedTracks()
+{
+	const QList<TrackView*> selected = selectedTrackViews();
+	if (selected.size() < 2)
+	{
+		return;
+	}
+	TrackContainer::TrackList tracks;
+	tracks.reserve(selected.size());
+	for (TrackView* tv : selected)
+	{
+		if (tv != nullptr && tv->getTrack() != nullptr)
+		{
+			tracks.push_back(tv->getTrack());
+		}
+	}
+	if (tracks.size() < 2)
+	{
+		return;
+	}
+	const int groupId = m_tc->createTrackGroup(tracks, QString(), true);
+	if (groupId >= 0)
+	{
+		clearTrackSelection();
+		realignTracks();
+	}
+}
+
+
+
+
+void TrackContainerView::toggleTrackGroup(int groupId)
+{
+	const TrackContainer::TrackGroup* group = m_tc->trackGroup(groupId);
+	if (group == nullptr)
+	{
+		return;
+	}
+	m_tc->setTrackGroupCollapsed(groupId, !group->collapsed);
+}
+
+
+
+
+void TrackContainerView::setTrackGroupCollapsed(int groupId, bool collapsed)
+{
+	m_tc->setTrackGroupCollapsed(groupId, collapsed);
+}
+
+
+
+
+void TrackContainerView::ungroupTracks(int groupId)
+{
+	m_tc->ungroupTracks(groupId);
+}
+
+
+
+
+void TrackContainerView::renameTrackGroup(int groupId)
+{
+	const TrackContainer::TrackGroup* group = m_tc->trackGroup(groupId);
+	if (group == nullptr)
+	{
+		return;
+	}
+	bool ok = false;
+	const QString name = QInputDialog::getText(this, tr("Rename group"), tr("Group name:"),
+			QLineEdit::Normal, group->name, &ok);
+	if (ok && !name.trimmed().isEmpty())
+	{
+		m_tc->setTrackGroupName(groupId, name.trimmed());
+	}
 }
 
 } // namespace gui

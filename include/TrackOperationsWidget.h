@@ -53,6 +53,10 @@ protected:
 private slots:
 	void cloneTrack();
 	void removeTrack();
+	void groupSelectedTracks();
+	void toggleCurrentTrackGroup();
+	void renameCurrentTrackGroup();
+	void ungroupCurrentTrackGroup();
 	void updateMenu();
 	void selectTrackColor();
 	void randomizeTrackColor();

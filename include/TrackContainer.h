@@ -50,6 +50,14 @@ class LMMS_EXPORT TrackContainer : public Model, public JournallingObject
 	Q_OBJECT
 public:
 	using TrackList = std::vector<Track*>;
+
+	struct TrackGroup
+	{
+		int id = -1;
+		QString name;
+		bool collapsed = false;
+	};
+
 	enum class Type
 	{
 		Pattern,
@@ -81,6 +89,28 @@ public:
 
 	bool isEmpty() const;
 
+	// Track folders / groups (Song containers only). Grouped tracks are kept
+	// contiguous in m_tracks; the group metadata stores name and fold state.
+	const std::vector<TrackGroup>& trackGroups() const
+	{
+		return m_trackGroups;
+	}
+	const TrackGroup* trackGroup(int id) const;
+	TrackGroup* trackGroup(int id);
+	bool isTrackInCollapsedGroup(const Track* track) const;
+
+	// Moves the selected tracks together (preserving their relative order,
+	// starting at the topmost selected track) and puts them into a new group.
+	// Returns the new group id or -1 on failure.
+	int createTrackGroup(const TrackList& tracks, const QString& name = QString(), bool collapsed = true);
+	// Adds an existing (ungrouped) track to a group when it is adjacent to a
+	// member so the group stays contiguous. Used e.g. when cloning a grouped
+	// track. Returns true if the track ends up in the group.
+	bool addTrackToGroup(Track* track, int groupId);
+	void ungroupTracks(int groupId);
+	void setTrackGroupCollapsed(int groupId, bool collapsed);
+	void setTrackGroupName(int groupId, const QString& name);
+
 	static const QString classNodeName()
 	{
 		return "trackcontainer";
@@ -102,6 +132,7 @@ signals:
 	void trackAdded( lmms::Track * _track );
 	void trackRemoved();
 	void trackMoved();
+	void groupsChanged();
 
 protected:
 	static AutomatedValueMap automatedValuesFromTracks(const TrackList &tracks, TimePos timeStart, int clipNum = -1);
@@ -109,7 +140,12 @@ protected:
 	mutable QReadWriteLock m_tracksMutex;
 
 private:
+	bool cleanupGroup(int groupId);
+	bool normalizeTrackGroups();
+
 	TrackList m_tracks;
+	std::vector<TrackGroup> m_trackGroups;
+	int m_nextGroupId = 1;
 
 	Type m_TrackContainerType;
 

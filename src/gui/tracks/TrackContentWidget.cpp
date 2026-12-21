@@ -619,6 +619,11 @@ void TrackContentWidget::mousePressEvent( QMouseEvent * me )
 {
 	const auto pos = position(me);
 
+	if (me->button() == Qt::LeftButton && !(me->modifiers() & Qt::ControlModifier))
+	{
+		m_trackView->trackContainerView()->clearTrackSelection();
+	}
+
 	// Enable box select if control is held when clicking an empty space
 	// (If we had clicked a Clip it would have intercepted the mouse event)
 	if( me->modifiers() & Qt::ControlModifier ){
