@@ -168,6 +168,15 @@ public:
 	static bool isInstrumentClass(const ClassInfo& info);
 	static bool isEffectClass(const ClassInfo& info);
 	static bool isAraClass(const ClassInfo& info);
+	// Friendly name and icon of the installed program a VST3 module belongs to
+	// (e.g. a small loader .vst3 fronting a standalone synthesizer). Fields
+	// stay empty when no associated installed program is found.
+	struct ProgramInfo
+	{
+		QString displayName;
+		QString iconFile;
+	};
+	static ProgramInfo programInfo(const QString& bundlePath);
 	// Standard VST3 search directories for this platform.
 	static QStringList defaultSearchDirectories();
 	// Recursively find top-level *.vst3 bundles/files below dirs. Does not

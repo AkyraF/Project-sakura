@@ -133,7 +133,7 @@ GuiApplication::GuiApplication()
 	// & a right-aligned label for version info
 	QLabel loadingProgressLabel;
 	m_loadingProgressLabel = &loadingProgressLabel;
-	QLabel versionLabel(MainWindow::tr( "Version %1" ).arg( QStringLiteral( "1.3 (LMMS %1)" ).arg( LMMS_VERSION ) ));
+	QLabel versionLabel(MainWindow::tr( "Version %1" ).arg( QStringLiteral( "1.3.1 (LMMS %1)" ).arg( LMMS_VERSION ) ));
 
 	loadingProgressLabel.setAlignment(Qt::AlignLeft);
 	versionLabel.setAlignment(Qt::AlignRight);

@@ -44,11 +44,15 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QIcon>
+#include <QImage>
 #include <QMap>
 #include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPointer>
+#include <QPixmap>
+#include <QRegularExpression>
 #include <QResizeEvent>
 #include <QSet>
 #include <QShowEvent>
@@ -65,6 +69,18 @@
 #include <limits>
 #include <utility>
 #include <vector>
+
+#if defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#include <winreg.h>
+#endif
 
 #include "public.sdk/source/vst/hosting/eventlist.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
@@ -129,6 +145,260 @@ bool looksLikeVst3(const QString& path)
 {
 	return path.endsWith(QStringLiteral(".vst3"), Qt::CaseInsensitive);
 }
+
+#if defined(Q_OS_WIN)
+// ---------------------------------------------------------------------------
+// Installed-program lookup. Single-file .vst3 loaders (e.g. synthv-flat.vst3)
+// front a separately installed application; its uninstall registry entry
+// provides the proper program name and icon for the plug-in's editor window.
+// ---------------------------------------------------------------------------
+struct InstalledProgram
+{
+	QString displayName;
+	QString installDir;
+	QString displayIcon;
+};
+
+QString registryValueString(HKEY key, const wchar_t* name)
+{
+	DWORD type = 0;
+	DWORD bytes = 0;
+	if (RegQueryValueExW(key, name, nullptr, &type, nullptr, &bytes) != ERROR_SUCCESS ||
+			bytes == 0 || (type != REG_SZ && type != REG_EXPAND_SZ))
+	{
+		return {};
+	}
+	std::wstring buffer(bytes / sizeof(wchar_t) + 1, L'\0');
+	if (RegQueryValueExW(key, name, nullptr, &type,
+				reinterpret_cast<LPBYTE>(buffer.data()), &bytes) != ERROR_SUCCESS)
+	{
+		return {};
+	}
+	return QString::fromWCharArray(buffer.c_str());
+}
+
+QString cleanRegistryPath(QString raw)
+{
+	raw = raw.trimmed();
+	if (raw.isEmpty())
+	{
+		return {};
+	}
+	if (raw.startsWith(QLatin1Char('"')))
+	{
+		const int close = raw.indexOf(QLatin1Char('"'), 1);
+		raw = close > 0 ? raw.mid(1, close - 1) : raw.mid(1);
+	}
+	else
+	{
+		// Strip a trailing ",<icon-index>" and anything after a file extension.
+		static const QRegularExpression indexSuffix(QStringLiteral(",\\s*-?\\d+\\s*$"));
+		raw.remove(indexSuffix);
+		const QString lower = raw.toLower();
+		for (const QString& ext : {QStringLiteral(".exe"), QStringLiteral(".dll"), QStringLiteral(".ico")})
+		{
+			const int pos = lower.indexOf(ext);
+			if (pos >= 0)
+			{
+				raw = raw.left(pos + ext.size());
+				break;
+			}
+		}
+	}
+	return QDir::cleanPath(QDir::fromNativeSeparators(raw));
+}
+
+const QVector<InstalledProgram>& installedPrograms()
+{
+	static const QVector<InstalledProgram> programs = []() {
+		QVector<InstalledProgram> list;
+		const HKEY roots[] = {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER};
+		const wchar_t* keys[] = {
+			L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+			L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+		};
+		for (const HKEY root : roots)
+		{
+			for (const wchar_t* keyPath : keys)
+			{
+				HKEY uninstall = nullptr;
+				if (RegOpenKeyExW(root, keyPath, 0, KEY_READ, &uninstall) != ERROR_SUCCESS)
+				{
+					continue;
+				}
+				for (DWORD index = 0;; ++index)
+				{
+					wchar_t name[512];
+					DWORD nameLength = 512;
+					if (RegEnumKeyExW(uninstall, index, name, &nameLength, nullptr, nullptr, nullptr,
+								nullptr) == ERROR_NO_MORE_ITEMS)
+					{
+						break;
+					}
+					HKEY key = nullptr;
+					if (RegOpenKeyExW(uninstall, name, 0, KEY_READ, &key) != ERROR_SUCCESS)
+					{
+						continue;
+					}
+					InstalledProgram program;
+					program.displayName = registryValueString(key, L"DisplayName");
+					program.installDir = registryValueString(key, L"InstallLocation");
+					program.displayIcon = registryValueString(key, L"DisplayIcon");
+					RegCloseKey(key);
+					if (!program.displayName.isEmpty() &&
+							(!program.installDir.isEmpty() || !program.displayIcon.isEmpty()))
+					{
+						list.push_back(program);
+					}
+				}
+				RegCloseKey(uninstall);
+			}
+		}
+		return list;
+	}();
+	return programs;
+}
+
+QString programLabel(const InstalledProgram& program)
+{
+	QString name = program.displayName.simplified();
+	static const QRegularExpression versionSuffix(
+			QStringLiteral("\\s+version\\s+v?\\d[\\w.\\-]*\\s*$"), QRegularExpression::CaseInsensitiveOption);
+	name = name.remove(versionSuffix).simplified();
+	return name;
+}
+
+bool hasIconResource(const QString& file)
+{
+	if (file.isEmpty() || !QFileInfo::exists(file))
+	{
+		return false;
+	}
+	const std::wstring path = file.toStdWString();
+	return ExtractIconExW(path.c_str(), -1, nullptr, nullptr, 0) > 0;
+}
+
+QString findFileInTree(const QString& dirPath, const QString& nameFilter, int maxDepth)
+{
+	const QDir dir(dirPath);
+	const QFileInfoList entries = dir.entryInfoList({nameFilter}, QDir::Files | QDir::NoDotAndDotDot,
+			QDir::Name);
+	if (!entries.isEmpty())
+	{
+		return QDir::cleanPath(entries.first().absoluteFilePath());
+	}
+	if (maxDepth <= 0)
+	{
+		return {};
+	}
+	const QFileInfoList subdirs = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+	for (const QFileInfo& subdir : subdirs)
+	{
+		if (subdir.isSymLink())
+		{
+			continue;
+		}
+		const QString found = findFileInTree(subdir.absoluteFilePath(), nameFilter, maxDepth - 1);
+		if (!found.isEmpty())
+		{
+			return found;
+		}
+	}
+	return {};
+}
+
+bool isPathInside(const QString& path, const QString& dir)
+{
+	const QString child = QDir::cleanPath(QDir(path).canonicalPath());
+	const QString parent = QDir::cleanPath(QDir(dir).canonicalPath());
+	if (child.isEmpty() || parent.isEmpty())
+	{
+		return false;
+	}
+	return child.compare(parent, Qt::CaseInsensitive) != 0 &&
+			child.startsWith(parent + QLatin1Char('/'), Qt::CaseInsensitive);
+}
+
+QIcon iconFromProgramFile(const QString& file)
+{
+	QIcon icon;
+	if (file.isEmpty())
+	{
+		return icon;
+	}
+	const std::wstring path = file.toStdWString();
+	HICON large = nullptr;
+	HICON small = nullptr;
+	if (ExtractIconExW(path.c_str(), 0, &large, &small, 1) == 0)
+	{
+		return icon;
+	}
+	auto append = [&icon](HICON handle) {
+		if (handle == nullptr)
+		{
+			return;
+		}
+		ICONINFO info {};
+		if (GetIconInfo(handle, &info))
+		{
+			BITMAP color {};
+			if (info.hbmColor != nullptr &&
+					GetObjectW(info.hbmColor, sizeof(color), &color) == static_cast<int>(sizeof(color)) &&
+					color.bmWidth > 0 && color.bmHeight > 0)
+			{
+				const int w = color.bmWidth;
+				const int h = color.bmHeight;
+				BITMAPINFO header {};
+				header.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+				header.bmiHeader.biWidth = w;
+				header.bmiHeader.biHeight = -h;
+				header.bmiHeader.biPlanes = 1;
+				header.bmiHeader.biBitCount = 32;
+				header.bmiHeader.biCompression = BI_RGB;
+				void* bits = nullptr;
+				HDC dc = CreateCompatibleDC(nullptr);
+				HBITMAP dib = dc != nullptr
+						? CreateDIBSection(dc, &header, DIB_RGB_COLORS, &bits, nullptr, 0)
+						: nullptr;
+				if (dib != nullptr && bits != nullptr)
+				{
+					const HGDIOBJ old = SelectObject(dc, dib);
+					std::memset(bits, 0, static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+					DrawIconEx(dc, 0, 0, handle, w, h, 0, nullptr, DI_NORMAL);
+					GdiFlush();
+					const QImage image(static_cast<const uchar*>(bits), w, h, w * 4, QImage::Format_ARGB32);
+					const QPixmap pixmap = QPixmap::fromImage(image.copy());
+					if (!pixmap.isNull())
+					{
+						icon.addPixmap(pixmap);
+					}
+					SelectObject(dc, old);
+				}
+				if (dib != nullptr)
+				{
+					DeleteObject(dib);
+				}
+				if (dc != nullptr)
+				{
+					DeleteDC(dc);
+				}
+			}
+			if (info.hbmColor != nullptr)
+			{
+				DeleteObject(info.hbmColor);
+			}
+			if (info.hbmMask != nullptr)
+			{
+				DeleteObject(info.hbmMask);
+			}
+		}
+		DestroyIcon(handle);
+	};
+	append(large);
+	append(small);
+	return icon;
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Persistent class-scan cache. Enumerating a bundle loads its module (some
@@ -343,6 +613,7 @@ struct Vst3Plugin::Impl
 	ComponentHandler componentHandler;
 	IPtr<IPlugView> plugView;
 	QWidget* editorWidget = nullptr;
+	QString programIconFile;
 	bool editorAttached = false;
 	bool editorInternalResize = false;
 
@@ -799,6 +1070,30 @@ struct Vst3Plugin::Impl
 		return true;
 	}
 
+#if defined(Q_OS_WIN)
+	// Client area of the editor's native host window in physical pixels.
+	// VST3 view rectangles are always in physical pixels, while QWidget
+	// geometry is in device-independent pixels. Mixing the two leaves
+	// plug-in editors that scale themselves (SynthV, JUCE hosts, ...) drawing
+	// only into a top-left fraction of the window on HiDPI displays.
+	ViewRect editorClientRect() const
+	{
+		ViewRect rect {0, 0, 0, 0};
+		if (!editorWidget)
+		{
+			return rect;
+		}
+		RECT rc {};
+		HWND hwnd = reinterpret_cast<HWND>(editorWidget->winId());
+		if (hwnd != nullptr && GetClientRect(hwnd, &rc))
+		{
+			rect.right = rc.right - rc.left;
+			rect.bottom = rc.bottom - rc.top;
+		}
+		return rect;
+	}
+#endif
+
 	void attachEditor()
 	{
 		if (!plugView || editorAttached || !editorWidget)
@@ -811,8 +1106,11 @@ struct Vst3Plugin::Impl
 				reinterpret_cast<void*>(editorWidget->winId()), kPlatformTypeHWND) == kResultTrue;
 		if (editorAttached)
 		{
-			ViewRect rect {0, 0, editorWidget->width(), editorWidget->height()};
-			plugView->onSize(&rect);
+			ViewRect rect = editorClientRect();
+			if (rect.right > 0 && rect.bottom > 0)
+			{
+				plugView->onSize(&rect);
+			}
 		}
 #endif
 	}
@@ -840,9 +1138,27 @@ struct Vst3Plugin::Impl
 		{
 			return kInvalidArgument;
 		}
+		// newSize is in physical pixels; QWidget::resize takes
+		// device-independent pixels.
+		const qreal dpr = editorWidget->devicePixelRatioF() > 0.0
+				? editorWidget->devicePixelRatioF() : 1.0;
+		const int lw = std::max(1, qRound(w / dpr));
+		const int lh = std::max(1, qRound(h / dpr));
 		editorInternalResize = true;
-		editorWidget->resize(w, h);
+		editorWidget->resize(lw, lh);
 		editorInternalResize = false;
+#if defined(Q_OS_WIN)
+		// Qt swallows the resizeEvent caused by the internal resize above, so
+		// forward the actual native client size to the plug-in here.
+		if (plugView && editorAttached)
+		{
+			ViewRect rect = editorClientRect();
+			if (rect.right > 0 && rect.bottom > 0)
+			{
+				plugView->onSize(&rect);
+			}
+		}
+#endif
 		return kResultTrue;
 	}
 
@@ -852,17 +1168,39 @@ struct Vst3Plugin::Impl
 		{
 			return;
 		}
+#if defined(Q_OS_WIN)
+		ViewRect rect = editorClientRect();
+		if (rect.right <= 0 || rect.bottom <= 0)
+		{
+			return;
+		}
+#else
 		ViewRect rect {0, 0, w, h};
+#endif
 		ViewRect constrained = rect;
 		if (plugView->checkSizeConstraint(&constrained) == kResultTrue)
 		{
 			const int cw = constrained.right - constrained.left;
 			const int ch = constrained.bottom - constrained.top;
-			if (cw > 0 && ch > 0 && (cw != w || ch != h))
+			const int curW = rect.right - rect.left;
+			const int curH = rect.bottom - rect.top;
+			if (cw > 0 && ch > 0 && (cw != curW || ch != curH))
 			{
+				const qreal dpr = editorWidget->devicePixelRatioF() > 0.0
+						? editorWidget->devicePixelRatioF() : 1.0;
 				editorInternalResize = true;
-				editorWidget->resize(cw, ch);
+				editorWidget->resize(std::max(1, qRound(cw / dpr)),
+						std::max(1, qRound(ch / dpr)));
 				editorInternalResize = false;
+#if defined(Q_OS_WIN)
+				ViewRect actual = editorClientRect();
+				if (actual.right > 0 && actual.bottom > 0)
+				{
+					plugView->onSize(&actual);
+				}
+#else
+				plugView->onSize(&rect);
+#endif
 				return;
 			}
 		}
@@ -993,6 +1331,105 @@ QStringList Vst3Plugin::defaultSearchDirectories()
 	add(qEnvironmentVariable("HOME") + QStringLiteral("/.vst3"));
 #endif
 	return dirs;
+}
+
+Vst3Plugin::ProgramInfo Vst3Plugin::programInfo(const QString& bundlePath)
+{
+	ProgramInfo info;
+#if defined(Q_OS_WIN)
+	const QString cleaned = QDir::cleanPath(QDir::fromNativeSeparators(bundlePath));
+	const QFileInfo bundleInfo(cleaned);
+	if (!bundleInfo.exists())
+	{
+		return info;
+	}
+	const QString base = bundleInfo.isDir() ? QString() : bundleInfo.completeBaseName();
+
+	// Find the installed program a module belongs to: either the module sits
+	// inside the program's install directory, or that directory contains an
+	// executable/library named after the module (a loader stub such as
+	// synthv-flat.vst3 -> synthv-flat.exe).
+	const InstalledProgram* program = nullptr;
+	QString namedExe;
+	QString namedDll;
+	for (const InstalledProgram& candidate : installedPrograms())
+	{
+		QString dir = candidate.installDir.trimmed();
+		dir = dir.isEmpty()
+				? QFileInfo(cleanRegistryPath(candidate.displayIcon)).absolutePath()
+				: cleanRegistryPath(dir);
+		if (dir.isEmpty() || !QDir(dir).exists())
+		{
+			continue;
+		}
+		if (bundleInfo.isDir())
+		{
+			if (isPathInside(cleaned, dir))
+			{
+				program = &candidate;
+				break;
+			}
+			continue;
+		}
+		if (!base.isEmpty())
+		{
+			const QDir programDir(dir);
+			const QString exePath = QDir::cleanPath(programDir.absoluteFilePath(base + QStringLiteral(".exe")));
+			const QString dllPath = QDir::cleanPath(programDir.absoluteFilePath(base + QStringLiteral(".dll")));
+			const bool hasExe = QFileInfo::exists(exePath);
+			const bool hasDll = QFileInfo::exists(dllPath);
+			if (hasExe || hasDll)
+			{
+				program = &candidate;
+				namedExe = hasExe ? exePath : QString();
+				namedDll = hasDll ? dllPath : QString();
+				break;
+			}
+		}
+		if (isPathInside(cleaned, dir))
+		{
+			program = &candidate;
+			break;
+		}
+	}
+
+	if (program != nullptr)
+	{
+		info.displayName = programLabel(*program);
+		const QStringList iconCandidates = {
+			namedExe,
+			cleanRegistryPath(program->displayIcon),
+			namedDll,
+		};
+		for (const QString& candidate : iconCandidates)
+		{
+			if (hasIconResource(candidate))
+			{
+				info.iconFile = candidate;
+				break;
+			}
+		}
+	}
+	if (info.iconFile.isEmpty())
+	{
+		if (bundleInfo.isDir())
+		{
+			// Icons or an executable shipped inside a .vst3 bundle folder.
+			info.iconFile = findFileInTree(cleaned, QStringLiteral("*.ico"), 3);
+			if (info.iconFile.isEmpty())
+			{
+				info.iconFile = findFileInTree(cleaned, QStringLiteral("*.exe"), 3);
+			}
+		}
+		else if (hasIconResource(cleaned))
+		{
+			info.iconFile = cleaned;
+		}
+	}
+#else
+	Q_UNUSED(bundlePath);
+#endif
+	return info;
 }
 
 QString Vst3Plugin::resolvePluginPath(const QString& path, QString* error)
@@ -1342,9 +1779,15 @@ bool Vst3Plugin::load(const QString& path, const QString& uid, bool wantInstrume
 		return false;
 	}
 
+	const ProgramInfo program = programInfo(resolved);
 	m_filePath = resolved;
 	m_classUID = toQString(chosen.ID().toString());
 	m_name = toQString(chosen.name());
+	if (!program.displayName.isEmpty())
+	{
+		m_name = program.displayName;
+	}
+	m_impl->programIconFile = program.iconFile;
 	m_vendor = toQString(chosen.vendor());
 	m_version = toQString(chosen.version());
 	m_category = toQString(chosen.category());
@@ -1393,6 +1836,10 @@ void Vst3Plugin::unload()
 	m_filePath.clear();
 	m_classUID.clear();
 	m_name.clear();
+	if (m_impl)
+	{
+		m_impl->programIconFile.clear();
+	}
 	m_vendor.clear();
 	m_version.clear();
 	m_category.clear();
@@ -1426,6 +1873,13 @@ void Vst3Plugin::showEditor()
 				? QStringLiteral("VST3 plug-in")
 				: m_name + (m_vendor.isEmpty() ? QString() : QStringLiteral(" - ") + m_vendor);
 		widget->setWindowTitle(title);
+#if defined(Q_OS_WIN)
+		const QIcon programIcon = iconFromProgramFile(m_impl->programIconFile);
+		if (!programIcon.isNull())
+		{
+			widget->setWindowIcon(programIcon);
+		}
+#endif
 		int w = 640;
 		int h = 480;
 		ViewRect rect {};
@@ -1439,7 +1893,13 @@ void Vst3Plugin::showEditor()
 				h = std::clamp(rh, 60, 3000);
 			}
 		}
-		widget->resize(w, h);
+		// getSize() reports physical pixels, while QWidget uses
+		// device-independent pixels. Create the native window first so the
+		// target screen's device pixel ratio is known.
+		(void)widget->winId();
+		const qreal dpr = widget->devicePixelRatioF() > 0.0
+				? widget->devicePixelRatioF() : 1.0;
+		widget->resize(std::max(1, qRound(w / dpr)), std::max(1, qRound(h / dpr)));
 		m_impl->editorWidget = widget;
 	}
 	m_impl->editorWidget->show();

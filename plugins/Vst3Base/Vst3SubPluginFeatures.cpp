@@ -119,6 +119,18 @@ void Vst3SubPluginFeatures::listSubPluginKeys(const Plugin::Descriptor* desc, Ke
 	for (int bi = 0; bi < bundles.size(); ++bi)
 	{
 		const QString& bundle = bundles[bi];
+		int matchingClasses = 0;
+		for (const auto& ci : allClasses[bi])
+		{
+			if (wantInstrument ? Vst3Plugin::isInstrumentClass(ci) : Vst3Plugin::isEffectClass(ci))
+			{
+				++matchingClasses;
+			}
+		}
+		// A loader module is labelled with the name of the installed program
+		// it fronts (e.g. synthv-flat.vst3 -> "Synthesizer V Studio Flat")
+		// instead of its generic internal class name.
+		const Vst3Plugin::ProgramInfo program = Vst3Plugin::programInfo(bundle);
 		for (const auto& ci : allClasses[bi])
 		{
 			const bool matches = wantInstrument
@@ -135,8 +147,14 @@ void Vst3SubPluginFeatures::listSubPluginKeys(const Plugin::Descriptor* desc, Ke
 			attrs["vendor"] = ci.vendor;
 			attrs["version"] = ci.version;
 			attrs["category"] = ci.category;
-			const QString displayName =
+			QString displayName =
 					ci.name.isEmpty() ? QFileInfo(bundle).baseName() : ci.name;
+			if (!program.displayName.isEmpty())
+			{
+				displayName = matchingClasses > 1
+						? program.displayName + QStringLiteral(" - ") + displayName
+						: program.displayName;
+			}
 			kl.push_back(Key(desc, displayName, attrs));
 		}
 	}
