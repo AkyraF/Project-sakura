@@ -75,6 +75,21 @@ low-CPU experience on a normal PC (see Performance below).
   `setProcessing` are handled)
 - VST2 hosting via Vestige
 
+### Sega Genesis chip (YM2612 + SN76489)
+- 6-channel, 4-operator YM2612 FM: 8 algorithms, feedback, per-operator
+  TL/ratio/detune/ADSR with key-scaled rates and secondary decay, LFO
+  AM/PM and 9-bit carrier DAC masking; rendered at the chip's 53.267 kHz
+  internal rate and interpolated to the host rate
+- SN76489 PSG: 3 tone + 1 noise channel, 16-bit white/periodic LFSR noise
+  (brightness tracks the key; periodic mode is pitched at the played note)
+  and a 2 dB volume ladder for note velocity
+- **CHIP** mode keeps the hardware 6 FM + 4 PSG voice limits and quantized
+  tables/levels; **SUPERNOVA** mode is 4x oversampled with uncapped carrier
+  summing and polyphony (24 FM + 16 PSG) and extended ratios/detune
+- 181 built-in patches (GM-style instruments plus Genesis game patches);
+  knobs, pitch bend and master tune follow held notes, and voice stealing
+  cuts release tails before held notes
+
 ## Editing
 - Track groups (folders): Ctrl+click track names to select two or more tracks,
   then use **Group selected tracks** in the Song Editor toolbar or the track
@@ -114,9 +129,6 @@ launch_fork.bat       :: run dist\UtamsSakura.exe
 zip `Utams-Sakura-1.3-win64.zip` is built from `dist\` (config excluded).
 
 ## Notes
-- A Sega Genesis chip instrument is included in the source and builds as
-  work in progress; it is **not** yet a finished, stable feature and is not
-  part of the advertised feature set above.
 - No voicebank audio is included. Point the instrument at your installed
   banks (UTAU singers dir; `C:/Program Files (x86)/VoiceDB` for VOCALOID4).
 - VOCALOID4 support is a clean-room loader for the community-documented

@@ -31,6 +31,7 @@
 #include "InstrumentView.h"
 
 class QComboBox;
+class QLabel;
 
 namespace lmms
 {
@@ -75,8 +76,8 @@ public:
 	std::array<FloatModel, 4> m_detune;  // -3..3 per operator
 	// Per-operator envelope: [AR, DR, SL, RR]
 	std::array<std::array<FloatModel, 4>, 4> m_env;
-	std::array<FloatModel, 4> m_rs;  // rate scaling 0..3 (hidden; set by presets)
-	std::array<FloatModel, 4> m_d2r; // secondary decay rate (hidden; set by presets)
+	std::array<FloatModel, 4> m_rs;  // rate scaling 0..3 (envelope key scale)
+	std::array<FloatModel, 4> m_d2r; // secondary/sustain decay rate 0..31
 
 	FloatModel m_psgSquareLevel; // 0..1
 	FloatModel m_psgNoiseLevel;  // 0..1
@@ -105,12 +106,15 @@ public:
 		double fbPrev = 0.0;
 		double fbPrev2 = 0.0;
 		double opFreq[4] = {0, 0, 0, 0};
+		double opMul[4] = {1, 1, 1, 1};
 		double tlGain[4] = {0, 0, 0, 0};
 		double envLevel[4] = {0, 0, 0, 0};
 		int envStage[4] = {0, 0, 0, 0}; // 0 attack, 1 decay, 2 sustain, 3 release, 4 off
 		double attSec[4] = {0, 0, 0, 0};
 		double decSec[4] = {0, 0, 0, 0};
+		double d2rSec[4] = {0, 0, 0, 0};
 		double relSec[4] = {0, 0, 0, 0};
+		double envTime[4] = {0, 0, 0, 0};
 		double susGain[4] = {0, 0, 0, 0};
 		double egAcc = 0.0;
 		int algorithm = 0;
@@ -153,15 +157,15 @@ private:
 	Voice * createVoice(NotePlayHandle * note);
 	void freeVoice(Voice * voice);
 	double renderVoice(Voice * voice, double dt);
+	void retuneVoice(Voice * voice, double baseFreq);
+	void refreshLiveFm(Voice * voice);
 	double renderFmSample(Voice * voice, double dt, bool supernova);
 	double renderPsgSample(Voice * voice, double dt, bool supernova);
 	void stepEnvelopes(Voice * voice, double dt, bool supernova);
 	double opOutput(Voice * voice, int op, double modCycles, bool supernova);
 
-	static double rateToSeconds(int rate, double base);
 	static double tlToGain(int tl);
 	static double sineValue(double phaseCycles, bool supernova);
-	static double quantizeLevel(double level, bool supernova);
 
 	std::array<Voice *, 24> m_fmSlots{};
 	std::array<Voice *, 16> m_psgSlots{};
@@ -191,6 +195,7 @@ private:
 	QComboBox * m_channelCombo;
 	QComboBox * m_noiseCombo;
 	QComboBox * m_presetCombo;
+	QLabel * m_algLabel = nullptr;
 	bool m_syncing = false;
 };
 
