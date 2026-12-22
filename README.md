@@ -35,6 +35,9 @@ low-CPU experience on a normal PC (see Performance below).
   PITD/GEN/BRE/TEN/VOIC curve lanes, voice colors, side panel, preview
   with portamento glide and async true-pitch rebake
 - Automatic background rendering; export-safe (export owns rendering)
+- UTAU only: Engine U never loads VOCALOID libraries (`.ddi/.ddb` folders are
+  rejected with a pointer to Engine V, and the VOCALOID phonemizer is not
+  registered on this side)
 
 ### Phenomizer Engine V (VOCALOID4)
 - Loads installed VOCALOID4 libraries (`.ddb`/`.ddi`) natively, in place —
