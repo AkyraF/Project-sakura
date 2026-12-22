@@ -1180,7 +1180,6 @@ static const PhonemizerDef kPhonemizerRegistry[] = {
 	{83, "Presamp Sample Phonemizer", "ZH CVVC", "", "ZH", "PresampSamplePhonemizer", 2}, // PresampSamplePhonemizer
 	{84, "Cantonese CVVC Phonemizer", "ZH-YUE CVVC", "Lotte V", "ZH-YUE", "CantoneseCVVCPhonemizer", 2}, // CantoneseCVVCPhonemizer
 	{85, "Cantonese Syo-Style Phonemizer", "ZH-YUE SYO", "Lotte V", "ZH-YUE", "CantoneseSyoPhonemizer", 3}, // CantoneseSyoPhonemizer
-	{86, "Phenomizer Engine V (VOCALOID4 .ddb)", "VOCALOID4", "Akyra", "JA", "Vocaloid4Phonemizer", 5}, // VOCALOID4 banks (SND segments)
 };
 
 static const PhonemizerDef* phonemizerDefForCode(int code)
@@ -1196,8 +1195,6 @@ QVector<UtauInstrument::PhonemizerMenuEntry> UtauInstrument::phonemizerMenuEntri
 	QVector<PhonemizerMenuEntry> out;
 	for (const auto& def : kPhonemizerRegistry)
 	{
-		if (def.code == 86)
-			continue; // VOCALOID4 phonemizer is not a UTAU-side option (incompatible bank format)
 		const QString tag = QString::fromUtf8(def.tag);
 		if (isAiPhonemizerTag(tag))
 			continue;
@@ -2261,8 +2258,7 @@ int UtauInstrument::effectivePhonemizerFor(const QString& lyric) const
 
 void UtauInstrument::setPhonemizer(int phonemizer)
 {
-	m_phonemizer = (phonemizer != 86 && (phonemizer == 3 || phonemizerDefForCode(phonemizer)))
-			? phonemizer : 0;
+	m_phonemizer = (phonemizer == 3 || phonemizerDefForCode(phonemizer)) ? phonemizer : 0;
 	clearPhraseCache();
 	refreshSnapshot();
 }
@@ -6304,7 +6300,8 @@ void UtauInstrument::loadSettings(const QDomElement& element)
 	m_resamplerFlags = element.attribute("resamplerflags");
 	{
 		const int savedPhonemizer = element.attribute("phonemizer", QStringLiteral("0")).toInt();
-		m_phonemizer = savedPhonemizer == 86 ? 0 : savedPhonemizer; // see phonemizerMenuEntries
+		// 86 was the old Engine V (VOCALOID) phonemizer; Engine U projects fall back to the UTAU default.
+		m_phonemizer = savedPhonemizer == 86 ? 0 : savedPhonemizer;
 	}
 	m_defaultColor = element.attribute("defaultcolor");
 	m_partCurves.clear();
@@ -6382,11 +6379,6 @@ UtauInstrumentView::UtauInstrumentView(Instrument* instrument, QWidget* parent) 
 				refresh();
 			});
 	layout->addWidget(m_bankCombo);
-
-	// VOCALOID4 banks: separate loader section. Pick a style's .ddi
-	// under the VoiceDB folder; segments decode in place at render
-	// time (nothing is extracted) and the Vocaloid phonemizer is
-	// selected automatically.
 
 	auto* lyricRow = new QHBoxLayout;
 	lyricRow->addWidget(new QLabel(tr("Default lyric (notes without lyric):"), this));

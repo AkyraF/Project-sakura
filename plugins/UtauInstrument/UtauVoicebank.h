@@ -206,10 +206,6 @@ private:
 	bool findBestForLyric(const QString& wanted, int midiPitch, const QString& wantedColor,
 			UtauOtoEntry& out, int* tierOut) const;
 	void parseOtoFile(const QString& otoPath, QVector<UtauOtoEntry>& out) const;
-	// VOCALOID4 loader: parse a style folder's .ddi/.ddb pair in place
-	// (community format research, yuukawahiroshi/ddb-tools, MIT).
-	bool parseVocaloidBank(const QString& ddiPath, const QString& ddbPath,
-			QVector<UtauOtoEntry>& out, QString& error) const;
 
 	QString m_folder;
 	QString m_name;
