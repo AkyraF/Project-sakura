@@ -107,7 +107,7 @@ Plugin::Descriptor Q_DECL_EXPORT vocaloidinstrument_plugin_descriptor =
 	LMMS_STRINGIFY( PLUGIN_NAME ),
 	"Phenomizer Engine V",
 	QT_TRANSLATE_NOOP( "PluginBrowser",
-			"VOCALOID4 (.ddb) instrument: load installed Vocaloid libraries and sing from the piano roll" ),
+			"VOCALOID2/3/4 (.ddb) instrument: load installed Vocaloid libraries and sing from the piano roll" ),
 	"LMMS VST3 fork contributors",
 	0x0100,
 	Plugin::Type::Instrument,
@@ -5031,7 +5031,7 @@ VocaloidInstrumentView::VocaloidInstrumentView(Instrument* instrument, QWidget* 
 		headerIcon->setPixmap(PluginPixmapLoader("vocaloid").pixmap(48, 48));
 		headerRow->addWidget(headerIcon);
 		auto* headerText = new QVBoxLayout;
-		auto* headerTitle = new QLabel(tr("Phenomizer Engine V — VOCALOID4 (.ddb)"), this);
+		auto* headerTitle = new QLabel(tr("Phenomizer Engine V — VOCALOID 2/3/4 (.ddb)"), this);
 		headerTitle->setStyleSheet(QStringLiteral("font-weight: bold; font-size: 16px;"));
 		headerText->addWidget(headerTitle);
 		auto* headerSub = new QLabel(tr("Installed libraries play natively — pick yours below. "
@@ -5056,15 +5056,16 @@ VocaloidInstrumentView::VocaloidInstrumentView(Instrument* instrument, QWidget* 
 	layout->addWidget(m_infoLabel);
 
 
-	// VOCALOID4 banks: dropdown over the installed banks in the
-	// VoiceDB directory (fixed set; style subfolders become voice
-	// colors). Segments decode in place at render time (nothing is
-	// extracted) and the Vocaloid phonemizer is selected on load.
-	layout->addWidget(new QLabel(tr("VOCALOID4 library (.ddb):"), this));
+	// VOCALOID banks (2/3/4 use the same .ddi/.ddb package layout):
+	// dropdown over the installed banks in the VoiceDB directory (fixed
+	// set; style subfolders become voice colors). Segments decode in
+	// place at render time (nothing is extracted) and the Vocaloid
+	// phonemizer is selected on load.
+	layout->addWidget(new QLabel(tr("VOCALOID library (.ddb):"), this));
 	auto* vocaRow = new QHBoxLayout;
 	m_bankCombo = new CappedComboBox(this);
 	capComboPopup(m_bankCombo);
-	m_bankCombo->setToolTip(tr("VOCALOID4 banks found in C:/Program Files (x86)/VoiceDB. "
+	m_bankCombo->setToolTip(tr("VOCALOID 2/3/4 banks found in C:/Program Files (x86)/VoiceDB. "
 			"Pick one to load it; its style subfolders become voice colors."));
 	connect(m_bankCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
 			[this](int) {
@@ -5094,8 +5095,8 @@ VocaloidInstrumentView::VocaloidInstrumentView(Instrument* instrument, QWidget* 
 			});
 	vocaRow->addWidget(m_bankCombo, 1);
 	auto* vocaloidBtn = new QPushButton(tr("Browse…"), this);
-	vocaloidBtn->setToolTip(tr("Load a VOCALOID4 bank folder from anywhere "
-			"(default library: C:/Program Files (x86)/VoiceDB). "
+	vocaloidBtn->setToolTip(tr("Load a VOCALOID bank folder (VOCALOID2/3/4 .ddi/.ddb) "
+			"from anywhere (default library: C:/Program Files (x86)/VoiceDB). "
 			"Banks are read in place; nothing is unpacked."));
 	connect(vocaloidBtn, &QPushButton::clicked, this, [this]() {
 		if (!m_instrument)
@@ -5104,7 +5105,7 @@ VocaloidInstrumentView::VocaloidInstrumentView(Instrument* instrument, QWidget* 
 		if (!QDir(startDir).exists())
 			startDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
 		const QString path = QFileDialog::getExistingDirectory(this,
-				tr("Load VOCALOID4 bank folder"), startDir);
+				tr("Load VOCALOID bank folder"), startDir);
 		if (path.isEmpty())
 			return;
 		Engine::audioEngine()->requestChangeInModel();
@@ -5439,9 +5440,9 @@ void VocaloidInstrumentView::refreshBankCombo()
 {
 	if (!m_bankCombo || !m_instrument)
 		return;
-	// VOCALOID4 banks live in one fixed library directory; a bank is
-	// a folder holding style subfolders with .ddi/.ddb pairs (or a
-	// direct .ddi/.ddb pair of its own).
+	// VOCALOID banks (VOCALOID2/3/4 share the package layout) live in
+	// one library directory; a bank is a folder holding style subfolders
+	// with .ddi/.ddb pairs (or a direct .ddi/.ddb pair of its own).
 	const QString root = QStringLiteral("C:/Program Files (x86)/VoiceDB");
 	QElapsedTimer scanTmr; scanTmr.start();
 	// Process-wide scan cache: the VoiceDB tree does not change
@@ -5503,13 +5504,13 @@ void VocaloidInstrumentView::refreshBankCombo()
 		m_bankCombo->insertItem(0, display, current);
 	}
 	if (m_bankCombo->count() == 0)
-		m_bankCombo->addItem(tr("(no VOCALOID4 banks found in VoiceDB)"), QString());
+		m_bankCombo->addItem(tr("(no VOCALOID banks found in VoiceDB)"), QString());
 	const int idx = current.isEmpty() ? -1 : m_bankCombo->findData(current);
 	if (idx >= 0)
 		m_bankCombo->setCurrentIndex(idx);
 	capComboPopup(m_bankCombo);
 	m_bankCombo->setToolTip(current.isEmpty()
-			? tr("VOCALOID4 banks found in C:/Program Files (x86)/VoiceDB. "
+			? tr("VOCALOID 2/3/4 banks found in C:/Program Files (x86)/VoiceDB. "
 					"Pick one to load it; its style subfolders become voice colors.")
 			: current);
 }

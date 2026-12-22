@@ -41,6 +41,11 @@ low-CPU experience on a normal PC (see Performance below).
   nothing is unpacked or copied; multi-style banks appear as voice colors.
   VOCALOID3 libraries installed under the same VoiceDB layout are supported
   through this same VOCALOID4 (.ddb) support
+- VOCALOID2 libraries (`.ddb` + the generation's own `.ddi`: plain `DBS `
+  header without a format version or `ARR2` root, 32-bit articulation frame
+  tables) are read natively too; the sample data is the same format.
+  VOCALOID1 libraries use a completely different first-generation database
+  (no `.ddi` index and no PCM segments), so they are not supported
 - Dedicated articulation phonemizer (X-SAMPA) with VCV-style timing and
   note-to-note portamento (smooth/legacy toggle)
 - `.vsqx` / `.vpr` import (binary `.vsq` not supported), including

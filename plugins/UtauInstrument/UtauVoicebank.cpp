@@ -129,9 +129,9 @@ struct VocaArtBlock
 	QVector<VocaArtRec> recs;
 };
 
-bool parseVocaArtBlock(DdiCursor& c, VocaArtBlock& out);
+bool parseVocaArtBlock(DdiCursor& c, VocaArtBlock& out, bool legacyV2Layout);
 
-bool parseVocaArtBlock(DdiCursor& c, VocaArtBlock& out)
+bool parseVocaArtBlock(DdiCursor& c, VocaArtBlock& out, bool legacyV2Layout)
 {
 	c.u32(); c.u32(); c.u32();
 	c.u32(); // art_idx
@@ -145,7 +145,7 @@ bool parseVocaArtBlock(DdiCursor& c, VocaArtBlock& out)
 		if (blockType == QLatin1String("ART "))
 		{
 			VocaArtBlock sub;
-			if (!parseVocaArtBlock(c, sub)) return false;
+			if (!parseVocaArtBlock(c, sub, legacyV2Layout)) return false;
 			for (auto& rec : sub.recs)
 			{
 				rec.after.prepend(sub.phoneme);
@@ -179,6 +179,39 @@ bool parseVocaArtBlock(DdiCursor& c, VocaArtBlock& out)
 			if (!c.expectMagic("EMPT")) return false;
 			c.u32();
 			(void)c.readStr(); // 'EpR'
+			if (legacyV2Layout)
+			{
+				// VOCALOID2 articulation tail: [L = frames in the first
+				// phoneme's region][frame count][frame positions: u64 each]
+				// [a1 u32][h u16][a2 u32][wave u64 = first-frame byte
+				// position in the .ddb][f0,g0-1,g1-1,f1: i32 each], then the
+				// object name. There is no alignment/EpR table and no
+				// separate wave start: 1024 samples of 16-bit pad precede
+				// the first frame (what V3/V4 store explicitly as
+				// wave_end - wave_start), so synthesize the V3/V4 style
+				// values the caller expects.
+				const quint32 firstRegionFrames = c.u32();
+				const quint32 frameCount = c.u32();
+				if (!c.ok || frameCount > 1000000) { c.ok = false; return false; }
+				c.skip(static_cast<qint64>(frameCount) * 8);
+				c.u32(); // a1
+				c.u16(); // h
+				c.u32(); // a2
+				const quint64 waveField = c.u64();
+				const quint32 f0 = c.u32();
+				const quint32 g0 = c.u32();
+				const quint32 g1 = c.u32();
+				const quint32 f1 = c.u32();
+				if (!c.ok) return false;
+				constexpr quint64 kV2LeadPadBytes = 2 * 1024; // 1024 samples x 16-bit
+				rec.sndStartRaw = waveField;
+				rec.sndOffsetRaw = waveField > kV2LeadPadBytes ? waveField - kV2LeadPadBytes : 0;
+				rec.frameAlign.clear();
+				rec.frameAlign.push_back(QVector<quint32>{0, firstRegionFrames, f0, g0, g1, f1});
+				if (c.readStr() != QLatin1String("default")) { c.ok = false; return false; }
+				pending.push_back(rec);
+				continue;
+			}
 			// EPR offsets, with the reference parser's fallback layout.
 			const qint64 eprPos = c.pos;
 			auto readEpr = [&c](bool skipFirst) {
@@ -974,6 +1007,35 @@ bool UtauVoicebank::parseVocaloidBank(const QString& ddiPath, const QString& ddb
 		return e;
 	};
 
+	// Index generation detection. VOCALOID2 .ddi files start with a plain
+	// "DBS " header without the format-version field (PHDC follows the
+	// header flags directly) or with the older "ARR2" root. VOCALOID3/4
+	// files carry a version > 2 after the flags. Only the articulation
+	// part tail differs (see parseVocaArtBlock); the STA section and the
+	// sample data format are shared across generations.
+	bool legacyV2Layout = false;
+	if (data.size() >= 32)
+	{
+		const QByteArray topTag = data.mid(8, 4);
+		if (topTag == QByteArrayLiteral("ARR2"))
+		{
+			legacyV2Layout = true;
+		}
+		else if (topTag == QByteArrayLiteral("DBS ") || topTag == QByteArrayLiteral("DBSe"))
+		{
+			if (data.mid(24, 4) == QByteArrayLiteral("PHDC"))
+			{
+				legacyV2Layout = true; // plain VOCALOID2 header, no version field
+			}
+			else
+			{
+				quint32 formatVersion = 0;
+				std::memcpy(&formatVersion, data.constData() + 24, 4);
+				legacyV2Layout = formatVersion <= 2;
+			}
+		}
+	}
+
 	int staEntryCount = 0;
 	// ---- STA (stationary phoneme samples) ----
 	{
@@ -982,7 +1044,7 @@ bool UtauVoicebank::parseVocaloidBank(const QString& ddiPath, const QString& ddb
 		const int arrOff = staOff >= 0 ? data.lastIndexOf(QByteArrayLiteral("ARR "), staOff) : -1;
 		if (arrOff < 8)
 		{
-			error = QObject::tr("Not a VOCALOID4 .ddi file (STA section not found): %1").arg(ddiPath);
+			error = QObject::tr("Not a VOCALOID .ddi file (STA section not found): %1").arg(ddiPath);
 			return false;
 		}
 		DdiCursor c(data);
@@ -990,11 +1052,11 @@ bool UtauVoicebank::parseVocaloidBank(const QString& ddiPath, const QString& ddb
 		c.skip(8);
 		c.readArr();
 		c.skip(8);
-		if (!c.expectMagic("STA ")) { error = QObject::tr("Corrupt VOCALOID4 index (STA)."); return false; }
+		if (!c.expectMagic("STA ")) { error = QObject::tr("Corrupt VOCALOID index (STA)."); return false; }
 		c.u32();
 		c.u64();
 		const quint32 stauNum = c.u32();
-		if (!c.ok || stauNum > 100000) { error = QObject::tr("Corrupt VOCALOID4 index (STA count)."); return false; }
+		if (!c.ok || stauNum > 100000) { error = QObject::tr("Corrupt VOCALOID index (STA count)."); return false; }
 		for (quint32 i = 0; i < stauNum && c.ok; ++i)
 		{
 			c.skip(8);
@@ -1098,7 +1160,7 @@ bool UtauVoicebank::parseVocaloidBank(const QString& ddiPath, const QString& ddb
 				}
 				if (!c.expectMagic("ART ")) { malformed = true; break; }
 				VocaArtBlock blk;
-				if (!parseVocaArtBlock(c, blk)) { malformed = true; break; }
+				if (!parseVocaArtBlock(c, blk, legacyV2Layout)) { malformed = true; break; }
 				for (const auto& rec : blk.recs)
 				{
 					QStringList phons{blk.phoneme};
@@ -1133,11 +1195,12 @@ bool UtauVoicebank::parseVocaloidBank(const QString& ddiPath, const QString& ddb
 
 	if (out.isEmpty())
 	{
-		error = QObject::tr("No VOCALOID4 samples found in %1").arg(ddiPath);
+		error = QObject::tr("No VOCALOID samples found in %1").arg(ddiPath);
 		return false;
 	}
-	qWarning("[VOCALOID4] loaded %d samples (sta=%d art=%d) from %s", out.size(),
-			staEntryCount, out.size() - staEntryCount, qPrintable(ddiPath));
+	qWarning("[VOCALOID] loaded %d samples (sta=%d art=%d, %s index) from %s", out.size(),
+			staEntryCount, out.size() - staEntryCount,
+			legacyV2Layout ? "VOCALOID2" : "VOCALOID3/4", qPrintable(ddiPath));
 	return true;
 }
 
