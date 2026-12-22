@@ -103,7 +103,7 @@ launch_fork.bat       :: run dist\UtamsSakura.exe
 
 `sync_dist.ps1` assembles a standalone `dist\` (exe renamed
 `UtamsSakura.exe`, runtime DLLs, `plugins\`, `data\`). The distribution
-zip `Utams-Sakura-1.3.1-win64.zip` is built from `dist\` (config excluded).
+zip `Utams-Sakura-1.3-win64.zip` is built from `dist\` (config excluded).
 
 ## Notes
 - A Sega Genesis chip instrument is included in the source and builds as
