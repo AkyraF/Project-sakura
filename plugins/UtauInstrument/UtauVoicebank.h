@@ -101,11 +101,6 @@ struct UtauOtoEntry
 	int nominalPitch = 60; // MIDI note the slice was recorded at (best guess)
 	QString core; // alias stripped of subbank prefix/suffix (filled at load)
 	int subbankIndex = -1; // index into UtauVoicebank subbanks, -1 = none
-	// VOCALOID4 segment source (empty for UTAU file-backed entries):
-	// the sample lives in a packed .ddb blob at segOffset (nominal
-	// index offset; the SND header is located by reverse search).
-	QString segDdbPath;
-	qint64 segOffset = -1;
 };
 
 // One character.yaml subbank: pitch prefix + color suffix + tone range.

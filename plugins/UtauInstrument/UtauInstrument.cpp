@@ -772,48 +772,6 @@ QString vowelFromLyric(const QString& lyricIn)
 	return QString();
 }
 
-// VOCALOID4 (JP) phoneme symbols are X-SAMPA: mapped from the romaji
-// consonant/vowel pieces decomposeLyric() produces (u -> M, sh -> S,
-// ch -> tS, palatalized consonants take a trailing ').
-QString vocaloidVowelPhoneme(const QString& romajiVowel)
-{
-	if (romajiVowel == QLatin1String("u"))
-		return QStringLiteral("M");
-	// Standalone syllabic nasal (ん / "n" as a whole note) is the
-	// syllabic nasal N, not the onset consonant n.
-	if (romajiVowel == QLatin1String("n"))
-		return QStringLiteral("N");
-	return romajiVowel;
-}
-
-QString vocaloidConsonantPhoneme(const QString& romajiCons, const QString& romajiVowel)
-{
-	static const QMap<QString, QString> table = {
-		{"ky", "k'"}, {"gy", "g'"}, {"sh", "S"}, {"ji", "dZ"},
-		{"ty", "t'"}, {"ts", "ts"}, {"ch", "tS"}, {"dy", "d'"},
-		{"ny", "n"}, {"hy", "h\\"}, {"by", "b'"}, {"py", "p'"},
-		{"my", "m'"}, {"ry", "4'"}, {"y", "j"}, {"f", "p\\"}, {"r", "4"},
-	};
-	const auto it = table.constFind(romajiCons);
-	QString c = it != table.constEnd() ? it.value() : romajiCons;
-	// Japanese /r/ tap is phoneme "4". Before /i/ the bank stores
-	// palatalized onsets (p' b' t' d' k' g' m' 4') and plain C+i
-	// diphones do not exist, so palatalize before the i vowel.
-	if (c == QLatin1String("j") && romajiVowel == QLatin1String("i"))
-		c = QStringLiteral("dZ");
-	else if (c == QLatin1String("h") && romajiVowel == QLatin1String("u"))
-		c = QStringLiteral("p\\");
-	if (romajiVowel == QLatin1String("i") && !c.isEmpty() &&
-			!c.endsWith(QLatin1Char('\'')))
-	{
-		static const QStringList palatalizing = {
-			"p", "b", "t", "d", "k", "g", "m", "4"};
-		if (palatalizing.contains(c))
-			c += QLatin1Char('\'');
-	}
-	return c;
-}
-
 } // namespace
 
 UtauInstrument::UtauInstrument(InstrumentTrack* instrumentTrack) :
@@ -2481,82 +2439,6 @@ bool UtauInstrument::selectEntryFor(const UtauVoicebank& bank, const QString& ly
 		if (!hint.isEmpty())
 			tests.prepend(hint);
 	}
-	else if (phonemizer == 5)
-	{
-		// VOCALOID4: the lyric decomposes to romaji consonant+vowel;
-		// bank aliases are X-SAMPA phonemes (stationary samples) and
-		// "prev curr" articulations (some carrying #2/#6 style
-		// suffix variants). Prefer the articulation containing this
-		// syllable's onset, then the VC transition into the
-		// consonant, then stationary phonemes. Long-vowel mark is
-		// stripped so the vowel comes from the preceding kana.
-		QString work = lyricWork;
-		while (work.endsWith(QChar(0x30FC)))
-			work.chop(1);
-		const auto curDecomp = decomposeLyric(bank, work);
-		QString cPhon = vocaloidConsonantPhoneme(curDecomp.consonant, curDecomp.vowel);
-		QString vPhon = curDecomp.hasVowel ? vocaloidVowelPhoneme(curDecomp.vowel) : QString();
-		if (!curDecomp.hasVowel && curDecomp.consonant == QLatin1String("n"))
-		{
-			vPhon = QStringLiteral("N");
-			cPhon.clear();
-		}
-		QString prevPhon;
-		if (legato)
-		{
-			const auto pv = decomposeLyric(bank, prevWork);
-			prevPhon = pv.hasVowel ? vocaloidVowelPhoneme(pv.vowel)
-				: vocaloidConsonantPhoneme(pv.consonant, pv.vowel);
-		}
-		auto artVariants = [](const QString& a, const QString& b) {
-			return QStringList{a + QLatin1Char(' ') + b,
-					a + QStringLiteral("#2 ") + b, a + QStringLiteral("#6 ") + b,
-					a + QLatin1Char(' ') + b + QStringLiteral("#2"),
-					a + QLatin1Char(' ') + b + QStringLiteral("#6")};
-		};
-		QString altC = cPhon;
-		if (altC.endsWith(QLatin1Char('\'')))
-			altC.chop(1);
-		if (!cPhon.isEmpty() && !vPhon.isEmpty())
-		{
-			tests = artVariants(cPhon, vPhon);
-			if (altC != cPhon)
-				tests += artVariants(altC, vPhon);
-			// Bank gaps: "ni" has no n/n' diphone (the syllabic
-			// N + i articulation is the closest recorded transition);
-			// "hi" lives on the palatal fricative h\ in most banks.
-			// Both exact-match ahead of stationary fallbacks.
-			if (cPhon == QLatin1String("n") && vPhon == QLatin1String("i"))
-				tests += artVariants(QStringLiteral("N"), vPhon);
-			if (cPhon == QLatin1String("h") && vPhon == QLatin1String("i"))
-				tests += artVariants(QStringLiteral("h\\"), vPhon);
-			// Own-vowel stationary fallback ranks ahead of the
-			// prevVC diphone: as a main phone the VC segment would
-			// sing the previous vowel and lose this syllable's
-			// vowel entirely. The consonant still arrives via the
-			// previous note's trailing VC.
-			tests += {cPhon, vPhon, cPhon + vPhon};
-			if (!prevPhon.isEmpty())
-				tests += artVariants(prevPhon, cPhon);
-			tests += {lyricWork};
-		}
-		else if (!vPhon.isEmpty())
-		{
-			if (!prevPhon.isEmpty())
-				tests += artVariants(prevPhon, vPhon);
-			tests += {vPhon, lyricWork};
-		}
-		else if (!cPhon.isEmpty())
-		{
-			if (!prevPhon.isEmpty())
-				tests += artVariants(prevPhon, cPhon);
-			tests += {cPhon, lyricWork};
-		}
-		else
-			tests = {lyricWork};
-		if (!hint.isEmpty())
-			tests.prepend(hint);
-	}
 	else if (!prevVowel.isEmpty())
 	{
 		// Japanese VCV (legacy)
@@ -4020,7 +3902,7 @@ void UtauInstrument::refreshSnapshot()
 		// crossfades from it instead of cold-attacking over the vowel.
 		bool vcInserted = false;
 		double vcPreutterMs = 0, vcLenMs = 0;
-		if (found && (effPhon == 1 || effPhon == 2 || effPhon == 5) &&
+		if (found && (effPhon == 1 || effPhon == 2) &&
 				groupEnd + 1 < notes.size() &&
 				flat[groupEnd + 1].posTick == flat[groupEnd].endTick)
 		{
@@ -4142,20 +4024,6 @@ void UtauInstrument::refreshSnapshot()
 					}
 				}
 			}
-			else if (effPhon == 5)
-			{
-				// VOCALOID4 trailing VC: recorded vowel->consonant
-				// transition at this note's tail (flow into next).
-				const QString vPhon = curDecompV.hasVowel
-						? vocaloidVowelPhoneme(curDecompV.vowel) : QString();
-				const QString nextCPhon = vocaloidConsonantPhoneme(nextDecompV.consonant, nextDecompV.vowel);
-				if (vPhon.isEmpty() || nextCPhon.isEmpty() || !nextDecompV.hasConsonant)
-					vcOk = false;
-				else
-					vcCandidates = {vPhon + QLatin1Char(' ') + nextCPhon,
-							vPhon + QStringLiteral("#2 ") + nextCPhon,
-							vPhon + QLatin1Char(' ') + nextCPhon + QStringLiteral("#2")};
-			}
 			else // CVVC
 			{
 				if (nextWork.size() == 1 && utauPlainVowels().contains(nextWork))
@@ -4192,32 +4060,12 @@ void UtauInstrument::refreshSnapshot()
 								: nextEntry.preutteranceMs;
 					}
 					double vcLen = baseMs * phoneStretch(effVelOf(nextSn));
-					double vcConsPortionMs = 0;
-					double vcDecayLeadMs = 0;
 					const double totalMs = groupLast.endMs - sn.startMs;
 					if (effPhon == 1)
 						vcLen = std::min(totalMs / 2, std::max(30.0 * tempoMap.msPerUstTickAt(flat[groupEnd].endTick), vcLen));
-					else if (effPhon == 5)
-					{
-						// Measured geometry: keep the vowel decay tail
-						// (the flow bridge into closure, ~last third of
-						// the vowel chunk) plus the consonant portion at
-						// natural speed, window ending on the boundary.
-						vcConsPortionMs = std::max(0.0, -vcEntry.cutoffMs - vcEntry.consonantMs);
-						vcDecayLeadMs = std::clamp(
-								(vcEntry.consonantMs - vcEntry.preutteranceMs) * 0.35, 30.0, 80.0);
-						// Window length only (chain clamp): the VC phone
-						// is positioned by the boundary (extra V ends
-						// there); its duration comes from the moved
-						// main-phone position in Pass 2.
-						vcLen = std::min(totalMs * 0.5, vcConsPortionMs);
-					}
-					else
-						vcLen = std::min(totalMs / 2, vcLen);
+					vcLen = std::min(totalMs / 2, vcLen);
 					if (vcLen > 0)
 					{
-						if (effPhon == 5)
-							vcEntry.preutteranceMs = vcEntry.consonantMs;
 						PhoneTmp vcPhone;
 						vcPhone.noteIndex = i;
 						vcPhone.lastIndex = groupEnd;
@@ -4225,7 +4073,6 @@ void UtauInstrument::refreshSnapshot()
 						vcPhone.valid = true;
 						vcPhone.isTrailingVc = true;
 						vcPhone.effPhon = effPhon;
-						vcPhone.vcConsPortionMs = vcConsPortionMs;
 						vcPhone.hasCustomPos = true;
 						vcPhone.customPosMs = groupLast.endMs - vcLen +
 								sn.ovrOffsetTicks[1] * tempoMap.msPerUstTickAt(flat[groupEnd].endTick);
@@ -4234,13 +4081,6 @@ void UtauInstrument::refreshSnapshot()
 						validateOverlap(vcPhone, vcEntry, 1.0, 0.0,
 								vcPhone.customPosMs - mainPosMs, phone.preutterMs, true,
 								sn.ovrPreutterDelta[1], sn.ovrOverlapDelta[1]);
-						if (effPhon == 5)
-						{
-							// Placement lead = decay portion kept: skipOver
-							// trims the vowel head before the decay, the
-							// decay + consonant play at natural speed.
-							vcPhone.preutterMs = vcDecayLeadMs;
-						}
 						vcPhone.atkDelta = sn.ovrAttackDelta[1];
 						vcPhone.relDelta = sn.ovrReleaseDelta[1];
 						auto& mainTmp = tmpPhones.last();
@@ -4539,11 +4379,7 @@ void UtauInstrument::refreshSnapshot()
 		phone.flagP = tp.isPreC && m_bank.presampCFlags() == QStringLiteral("p0") ? 0
 				: (tp.isTrailingVc ? 86
 						: (sn.exprNorm >= 0 ? (int)std::lround(sn.exprNorm) : 86));
-		// VOCALOID4 trailing VC: direct overlay of the recorded
-		// transition (WORLD smears the consonant transient away);
-		// other strategies keep the proven synth path.
-		phone.direct = tp.isTrailingVc ? (tp.effPhon == 5)
-				: (tp.isPreC ? false : sn.direct);
+		phone.direct = (!tp.isTrailingVc && !tp.isPreC) ? sn.direct : false;
 		phone.crossfade = tp.crossfade;
 		phone.isPreC = tp.isPreC;
 		phone.noNotes = tp.noNotes;
@@ -4958,51 +4794,7 @@ bool UtauInstrument::renderPhoneExternal(const PhrasePhone& phone, const Phrase&
 	const QString outPath = cacheDir.filePath(QStringLiteral("resamp_") +
 			QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".wav"));
 
-	// VOCALOID4 segments live packed in .ddb (no WAV file exists to
-	// hand the resampler): materialize the decoded segment to a
-	// temp WAV and pass that path instead of the pseudo-path.
-	QString inputPath = phone.entry.wavPath;
-	QString tempInPath;
-	if (phone.entry.segOffset >= 0)
-	{
-		auto segBuffer = m_bank.bufferFor(phone.entry);
-		if (!segBuffer || segBuffer->size() == 0)
-			return false;
-		tempInPath = cacheDir.filePath(QStringLiteral("resamp_in_") +
-				QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".wav"));
-		QFile waveFile(tempInPath);
-		if (!waveFile.open(QIODevice::WriteOnly))
-			return false;
-		const int rate = std::max(1, (int)segBuffer->sampleRate());
-		const quint32 dataBytes = static_cast<quint32>(segBuffer->size() * 2 * 2);
-		auto putU32 = [&waveFile](quint32 v) {
-			const char b[4] = {static_cast<char>(v & 0xFF), static_cast<char>((v >> 8) & 0xFF),
-				static_cast<char>((v >> 16) & 0xFF), static_cast<char>((v >> 24) & 0xFF)};
-			waveFile.write(b, 4);
-		};
-		auto putU16 = [&waveFile](quint16 v) {
-			const char b[2] = {static_cast<char>(v & 0xFF), static_cast<char>((v >> 8) & 0xFF)};
-			waveFile.write(b, 2);
-		};
-		waveFile.write("RIFF", 4); putU32(36 + dataBytes); waveFile.write("WAVE", 4);
-		waveFile.write("fmt ", 4); putU32(16); putU16(1); putU16(2);
-		putU32(static_cast<quint32>(rate)); putU32(static_cast<quint32>(rate * 4));
-		putU16(4); putU16(16);
-		waveFile.write("data", 4); putU32(dataBytes);
-		QByteArray pcm;
-		pcm.reserve(static_cast<int>(segBuffer->size() * 4));
-		for (size_t i = 0; i < segBuffer->size(); ++i)
-			for (int chn = 0; chn < 2; ++chn)
-			{
-				const qint16 v = static_cast<qint16>(std::clamp(
-						segBuffer->data()[i][chn] * 32767.0f, -32767.0f, 32767.0f));
-				pcm.append(static_cast<char>(v & 0xFF));
-				pcm.append(static_cast<char>((v >> 8) & 0xFF));
-			}
-		waveFile.write(pcm);
-		waveFile.close();
-		inputPath = tempInPath;
-	}
+	const QString inputPath = phone.entry.wavPath;
 
 	// Per-phoneme flag string from expressions (OU GetResamplerFlags:
 	// flag letter + signed value), then the user/global flags string.
@@ -5032,8 +4824,6 @@ bool UtauInstrument::renderPhoneExternal(const PhrasePhone& phone, const Phrase&
 		process.kill();
 		qWarning("[UTAU] external resampler timed out: %s", qPrintable(exe));
 		QFile::remove(outPath);
-		if (!tempInPath.isEmpty())
-			QFile::remove(tempInPath);
 		return false;
 	}
 	if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
@@ -5041,14 +4831,10 @@ bool UtauInstrument::renderPhoneExternal(const PhrasePhone& phone, const Phrase&
 		qWarning("[UTAU] external resampler %s failed (exit %d)", qPrintable(exe),
 				process.exitCode());
 		QFile::remove(outPath);
-		if (!tempInPath.isEmpty())
-			QFile::remove(tempInPath);
 		return false;
 	}
 	auto outBuffer = SampleBuffer::fromFile(outPath);
 	QFile::remove(outPath);
-	if (!tempInPath.isEmpty())
-		QFile::remove(tempInPath);
 	if (!outBuffer || outBuffer->size() == 0)
 		return false;
 	std::vector<double> mono;
