@@ -28,6 +28,7 @@
 #include "EffectControls.h"
 #include "EffectControlDialog.h"
 
+class QLabel;
 class QPushButton;
 
 namespace lmms
@@ -74,10 +75,18 @@ public:
 private slots:
 	void togglePluginUi();
 	void manageParameters();
+	void reloadPlugin();
+	void noteOffAll();
+	void updateState();
 
 private:
 	Vst3EffectControls* m_controls = nullptr;
+	QLabel* m_nameLabel = nullptr;
+	QLabel* m_infoLabel = nullptr;
+	QLabel* m_errorLabel = nullptr;
 	QPushButton* m_toggleButton = nullptr;
+	QPushButton* m_paramsButton = nullptr;
+	QPushButton* m_reloadButton = nullptr;
 };
 
 } // namespace gui

@@ -18,10 +18,8 @@ ENDIF()
 BUILD_PLUGIN(vst3effect
 	Vst3Effect.cpp
 	Vst3EffectControls.cpp
-	Vst3SubPluginFeatures.cpp
 	Vst3Effect.h
 	Vst3EffectControls.h
-	Vst3SubPluginFeatures.h
 	MOCFILES Vst3EffectControls.h
 	EMBEDDED_RESOURCES *.png *.svg)
 TARGET_LINK_LIBRARIES(vst3effect vst3base)

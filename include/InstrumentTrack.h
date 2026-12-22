@@ -129,11 +129,13 @@ public:
 
 	// create new track-content-object = clip
 	Clip* createClip(const TimePos & pos) override;
+	Clip* createClipForXml(const QDomElement& element) override;
 
 
 	// called by track
 	void saveTrackSpecificSettings(QDomDocument& doc, QDomElement& parent, bool presetMode) override;
 	void loadTrackSpecificSettings( const QDomElement & _this ) override;
+	void onClipsLoaded() override;
 
 	using Track::setJournalling;
 

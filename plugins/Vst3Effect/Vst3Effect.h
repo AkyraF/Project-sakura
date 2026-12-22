@@ -26,8 +26,8 @@
 #define LMMS_VST3_EFFECT_H
 
 #include <QDialog>
-#include <QMutex>
 #include <QPointer>
+#include <QReadWriteLock>
 
 #include "Effect.h"
 #include "Vst3EffectControls.h"
@@ -49,21 +49,29 @@ public:
 
 	Vst3Plugin* plugin() const { return m_plugin; }
 	Vst3ParameterSet& parameterSet() { return m_parameters; }
-	const EffectKey& key() const { return m_key; }
 	QPointer<QDialog>& paramDialog() { return m_paramDialog; }
+	const QString& pluginFile() const { return m_pluginFile; }
+	const QString& classUID() const { return m_classUID; }
+	const QString& loadError() const { return m_loadError; }
 
 	Vst3Plugin::Context makeContext() const;
 	void onParameterChanged(uint32_t id, float value);
+	void toggleEditor();
+	void noteOffAll();
+	void reloadPlugin();
 
 private:
 	bool openPlugin(const QString& file, const QString& uid);
 	void closePlugin();
 
-	QMutex m_pluginMutex;
+	// Read lock: audio/MIDI/parameter threads (non-blocking). Write lock:
+	// plugin load/reload/state on the GUI thread.
+	QReadWriteLock m_pluginLock;
 	Vst3Plugin* m_plugin = nullptr;
 	Vst3ParameterSet m_parameters;
-	EffectKey m_key;
 	QString m_pluginFile;
+	QString m_classUID;
+	QString m_loadError;
 	QPointer<QDialog> m_paramDialog;
 	Vst3EffectControls m_controls;
 

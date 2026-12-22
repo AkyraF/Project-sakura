@@ -1,5 +1,5 @@
 /*
- * Vst3SubPluginFeatures.h - sub-plugin discovery for VST3 effects
+ * Vst3SubPluginFeatures.h - sub-plugin discovery for VST3 instruments/effects
  *
  * Copyright (c) 2026 LMMS VST3 fork contributors
  *
@@ -30,6 +30,9 @@
 namespace lmms
 {
 
+// Lists installed VST3 instrument or effect classes as LMMS sub-plugins.
+// Results are enumerated via Vst3Plugin::enumerateClasses (persistent scan
+// cache) so opening the browser does not repeatedly load unchanged modules.
 class Vst3SubPluginFeatures : public Plugin::Descriptor::SubPluginFeatures
 {
 public:

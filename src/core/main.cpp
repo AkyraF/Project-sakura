@@ -30,6 +30,7 @@
 #include <QDebug>
 #include <QFileInfo>
 #include <QLocale>
+#include <QObject>
 #include <QTimer>
 #include <QTranslator>
 #include <QApplication>
@@ -39,6 +40,39 @@
 
 #ifdef LMMS_BUILD_WIN32
 #include <windows.h>
+#include <cwchar>
+
+namespace
+{
+// Some VST3 plug-ins (e.g. VOCALOID VSTi) create their own top-level UI
+// windows, and even modal dialogs, when they are activated. During a headless
+// render there is no user to dismiss them, and a modal plug-in dialog can keep
+// the Qt event loop from returning after RenderManager::finished().
+BOOL CALLBACK closeStrayPluginWindowProc(HWND hwnd, LPARAM lParam)
+{
+	DWORD windowPid = 0;
+	GetWindowThreadProcessId(hwnd, &windowPid);
+	if (windowPid != static_cast<DWORD>(lParam) || !IsWindowVisible(hwnd))
+	{
+		return TRUE;
+	}
+	wchar_t className[64] = {};
+	GetClassNameW(hwnd, className, 64);
+	// Do not touch Qt's own windows.
+	if (std::wcsncmp(className, L"Qt", 2) == 0)
+	{
+		return TRUE;
+	}
+	PostMessageW(hwnd, WM_CLOSE, 0, 0);
+	return TRUE;
+}
+
+void closeStrayPluginWindows()
+{
+	EnumWindows(closeStrayPluginWindowProc,
+			static_cast<LPARAM>(GetCurrentProcessId()));
+}
+} // namespace
 #endif
 
 #ifdef LMMS_HAVE_PROCESS_H
@@ -759,6 +793,20 @@ int main( int argc, char * * argv )
 		auto r = new RenderManager(os, eff, renderOut);
 		QCoreApplication::instance()->connect( r,
 				SIGNAL(finished()), SLOT(quit()));
+
+#ifdef LMMS_BUILD_WIN32
+		// Dismiss any plug-in-owned dialogs once rendering is complete so the
+		// event loop can shut down cleanly in headless mode.
+		auto* strayWindowTimer = new QTimer(r);
+		strayWindowTimer->setInterval(100);
+		QObject::connect(strayWindowTimer, &QTimer::timeout,
+				[]() { closeStrayPluginWindows(); });
+		QObject::connect(r, &RenderManager::finished, strayWindowTimer,
+				[strayWindowTimer]() {
+					closeStrayPluginWindows();
+					strayWindowTimer->start();
+				});
+#endif
 
 		// timer for progress-updates
 		auto t = new QTimer(r);

@@ -49,6 +49,7 @@ SET(LMMS_SRCS
 	gui/clips/MidiClipView.cpp
 	gui/clips/PatternClipView.cpp
 	gui/clips/SampleClipView.cpp
+	gui/clips/Vst3RegionClipView.cpp
 
 	gui/editors/AutomationEditor.cpp
 	gui/editors/Editor.cpp

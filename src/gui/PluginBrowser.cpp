@@ -309,6 +309,8 @@ void PluginDescWidget::openInNewInstrumentTrack(QString value)
 {
 	TrackContainer* tc = Engine::getSong();
 	auto it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, tc));
+	// Keep the sub-plugin key alive for the loader thread (VST3/LV2 etc.).
+	Engine::setDndPluginKey(&m_pluginKey);
 	auto ilt = new InstrumentLoaderThread(this, it, value);
 	ilt->start();
 }

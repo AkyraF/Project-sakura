@@ -41,6 +41,7 @@
 #include "PianoRoll.h"
 #include "Pitch.h"
 #include "Song.h"
+#include "Vst3RegionClip.h"
 
 namespace lmms
 {
@@ -816,6 +817,24 @@ Clip* InstrumentTrack::createClip(const TimePos & pos)
 	auto p = new MidiClip(this);
 	p->movePosition(pos);
 	return p;
+}
+
+Clip* InstrumentTrack::createClipForXml(const QDomElement& element)
+{
+	if (element.nodeName() == QStringLiteral("vst3region"))
+	{
+		return new Vst3RegionClip(this);
+	}
+	return createClip(TimePos(0));
+}
+
+
+void InstrumentTrack::onClipsLoaded()
+{
+	if (m_instrument != nullptr)
+	{
+		m_instrument->onTrackClipsLoaded();
+	}
 }
 
 

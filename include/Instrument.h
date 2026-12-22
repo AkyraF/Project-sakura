@@ -222,6 +222,15 @@ public:
 	// editor: rebuild/re-render immediately for the new position.
 	virtual void onClipDragEnded(Clip* /*clip*/) {}
 
+	// Optional plug-in editor and VST3 timing-region support.
+	// Raises the instrument's own editor window; false if it has none.
+	virtual bool openPluginEditor() { return false; }
+	// Re-render the cached waveform preview of this track's VST3 region.
+	virtual void refreshRegionPreview() {}
+	// Called by the owning InstrumentTrack once all of its clips have been
+	// restored from XML, so the instrument can set up per-track extras.
+	virtual void onTrackClipsLoaded() {}
+
 	// Stored part-expression curve points (absolute LMMS tick -> value)
 	// and point editing (e.g. PITD lane in the piano roll).
 	virtual const QMap<double, double>& partCurvePoints(const QString& /*abbr*/) const

@@ -26,15 +26,19 @@
 
 #include <QFileInfo>
 
+#include <algorithm>
+#include <array>
+#include <cstring>
+
 #include "AudioEngine.h"
+#include "embed.h"
 #include "Engine.h"
 #include "GuiApplication.h"
+#include "LmmsCommonMacros.h"
 #include "Midi.h"
+#include "PathUtil.h"
 #include "Song.h"
-#include "TextFloat.h"
 #include "Vst3SubPluginFeatures.h"
-
-#include "embed.h"
 #include "plugin_export.h"
 
 namespace lmms
@@ -48,44 +52,41 @@ Plugin::Descriptor PLUGIN_EXPORT vst3effect_plugin_descriptor =
 	LMMS_STRINGIFY( PLUGIN_NAME ),
 	"VST3",
 	QT_TRANSLATE_NOOP( "PluginBrowser",
-			"plug-in for using arbitrary VST3 effects inside LMMS." ),
+			"Host for VST3 effect plug-ins (native, in-process)" ),
 	"LMMS VST3 fork contributors",
-	0x0100,
+	0x0200,
 	Plugin::Type::Effect,
-	new PluginPixmapLoader("logo"),
+	new PluginPixmapLoader( "logo" ),
 	nullptr,
 	new Vst3SubPluginFeatures( Plugin::Type::Effect )
 } ;
 
 } // extern "C"
 
-Vst3Effect::Vst3Effect( Model * _parent,
-			const Descriptor::SubPluginFeatures::Key * _key ) :
-	Effect( &vst3effect_plugin_descriptor, _parent, _key ),
-	m_key( *_key ),
-	m_controls( this )
+
+Vst3Effect::Vst3Effect(Model* parent, const Descriptor::SubPluginFeatures::Key* key) :
+	Effect(&vst3effect_plugin_descriptor, parent, key),
+	m_controls(this)
 {
+	const QString file = key != nullptr ? key->attributes.value("file") : QString();
+	const QString uid = key != nullptr ? key->attributes.value("uid") : QString();
 	bool loaded = false;
-	const QString file = m_key.attributes.value("file");
-	if( !file.isEmpty() )
+	if (!file.isEmpty())
 	{
-		loaded = openPlugin(file, m_key.attributes.value("uid"));
+		loaded = openPlugin(PathUtil::toAbsolute(file), uid);
 	}
-
-	setDisplayName( m_key.name.isEmpty()
-		? QFileInfo(file).baseName()
-		: m_key.name );
-
+	const QString fallbackName = file.isEmpty()
+			? tr("VST3 effect")
+			: (key != nullptr && !key->name.isEmpty() ? key->name : QFileInfo(file).completeBaseName());
+	setDisplayName(m_plugin != nullptr && !m_plugin->name().isEmpty() ? m_plugin->name() : fallbackName);
 	setDontRun(!loaded);
 }
-
 
 
 Vst3Effect::~Vst3Effect()
 {
 	closePlugin();
 }
-
 
 
 Vst3Plugin::Context Vst3Effect::makeContext() const
@@ -96,6 +97,7 @@ Vst3Plugin::Context Vst3Effect::makeContext() const
 	{
 		ctx.tempo = song->tempoModel().value();
 		ctx.isPlaying = song->isPlaying();
+		ctx.isExporting = song->isExporting();
 		auto& meter = song->getTimeSigModel();
 		const tick_t ticksPerBeat = song->getPlayPos().ticksPerBeat(meter);
 		ctx.ppqPosition = ticksPerBeat > 0
@@ -108,113 +110,196 @@ Vst3Plugin::Context Vst3Effect::makeContext() const
 }
 
 
-
 void Vst3Effect::onParameterChanged(uint32_t id, float value)
 {
-	QMutexLocker locker(&m_pluginMutex);
+	if (!m_pluginLock.tryLockForRead(0))
+	{
+		return;
+	}
 	if (m_plugin)
+	{
 		m_plugin->queueParameter(id, value);
+	}
+	m_pluginLock.unlock();
 }
 
+
+void Vst3Effect::toggleEditor()
+{
+	QReadLocker locker(&m_pluginLock);
+	if (m_plugin)
+	{
+		if (m_plugin->editorVisible())
+		{
+			m_plugin->hideEditor();
+		}
+		else if (m_plugin->hasEditor())
+		{
+			m_plugin->showEditor();
+		}
+	}
+}
+
+
+void Vst3Effect::noteOffAll()
+{
+	if (!m_pluginLock.tryLockForRead(0))
+	{
+		return;
+	}
+	if (m_plugin)
+	{
+		m_plugin->queueAllNotesOff();
+	}
+	m_pluginLock.unlock();
+}
+
+
+void Vst3Effect::reloadPlugin()
+{
+	if (m_pluginFile.isEmpty())
+	{
+		return;
+	}
+	QByteArray state;
+	{
+		QWriteLocker locker(&m_pluginLock);
+		if (m_plugin)
+		{
+			state = m_plugin->saveState();
+		}
+	}
+	const QString file = m_pluginFile;
+	const QString uid = m_classUID;
+	if (!openPlugin(file, uid))
+	{
+		return;
+	}
+	if (!state.isEmpty())
+	{
+		QWriteLocker locker(&m_pluginLock);
+		if (m_plugin)
+		{
+			m_plugin->loadState(state);
+			m_parameters.syncNonAutomatedFromPlugin();
+		}
+	}
+}
 
 
 Effect::ProcessStatus Vst3Effect::processImpl(SampleFrame* buf, const f_cnt_t frames)
 {
-	static thread_local auto tempBuf = std::array<SampleFrame, MAXIMUM_BUFFER_SIZE>();
-
-	if (m_plugin == nullptr)
-		return ProcessStatus::ContinueIfNotQuiet;
-
-	std::memcpy(tempBuf.data(), buf, sizeof(SampleFrame) * frames);
-	if (m_pluginMutex.tryLock(Engine::getSong()->isExporting() ? -1 : 0))
+	if (frames <= 0 || buf == nullptr)
 	{
-		m_plugin->process(tempBuf.data(), tempBuf.data(), frames, makeContext());
-		m_pluginMutex.unlock();
+		return ProcessStatus::ContinueIfNotQuiet;
+	}
+	static thread_local std::array<SampleFrame, MAXIMUM_BUFFER_SIZE> tempBuf;
+	const int count = std::min<int>(frames, MAXIMUM_BUFFER_SIZE);
+
+	if (!m_pluginLock.tryLockForRead(0))
+	{
+		return ProcessStatus::ContinueIfNotQuiet; // bypass for this block
+	}
+	if (m_plugin == nullptr)
+	{
+		m_pluginLock.unlock();
+		return ProcessStatus::ContinueIfNotQuiet;
 	}
 
+	std::memcpy(tempBuf.data(), buf, sizeof(SampleFrame) * count);
+	const bool ok = m_plugin->process(tempBuf.data(), tempBuf.data(), count, makeContext());
+	m_pluginLock.unlock();
+
+	if (!ok)
+	{
+		// Processing failed: leave the dry signal untouched.
+		return ProcessStatus::ContinueIfNotQuiet;
+	}
 	const float w = wetLevel();
 	const float d = dryLevel();
-	for (f_cnt_t f = 0; f < frames; ++f)
+	for (int f = 0; f < count; ++f)
 	{
-		buf[f][0] = w * tempBuf[f][0] + d * buf[f][0];
-		buf[f][1] = w * tempBuf[f][1] + d * buf[f][1];
+		const float inL = buf[f][0];
+		const float inR = buf[f][1];
+		buf[f][0] = w * tempBuf[static_cast<size_t>(f)][0] + d * inL;
+		buf[f][1] = w * tempBuf[static_cast<size_t>(f)][1] + d * inR;
 	}
-
 	return ProcessStatus::ContinueIfNotQuiet;
 }
 
 
-
 bool Vst3Effect::openPlugin(const QString& file, const QString& uid)
 {
-	gui::TextFloat* tf = nullptr;
-	if( gui::getGUI() != nullptr )
-	{
-		tf = gui::TextFloat::displayMessage(
-			tr( "Loading plugin" ),
-			tr( "Please wait while loading VST3 plugin..." ),
-				PLUGIN_NAME::getIconPixmap( "logo", 24, 24 ), 0 );
-	}
+	closePlugin();
 
-	QMutexLocker ml( &m_pluginMutex ); Q_UNUSED( ml );
-	auto* plugin = new Vst3Plugin();
 	QString error;
-	const double sampleRate = Engine::audioEngine()->outputSampleRate();
-	const int32_t blockSize = Engine::audioEngine()->framesPerPeriod();
-	if( !plugin->load(file, uid, false, sampleRate, blockSize, error) )
+	const QString resolved = Vst3Plugin::resolvePluginPath(file, &error);
+	if (resolved.isEmpty())
 	{
-		qWarning("[VST3] Failed to load effect from %s: %s",
-				qPrintable(file), qPrintable(error));
-		delete plugin;
-		delete tf;
-		collectErrorForUI(tr("The VST3 plugin %1 could not be loaded%2.")
-				.arg(file, error.isEmpty() ? QString() : QStringLiteral(": ") + error));
+		m_loadError = error;
+		qWarning("[VST3] %s", qPrintable(error));
+		collectErrorForUI(tr("The VST3 effect %1 could not be loaded: %2").arg(file, error));
 		return false;
 	}
 
-	m_plugin = plugin;
-	m_pluginFile = file;
-	qWarning("[VST3] Loaded effect '%s' (%s) from %s",
-			qPrintable(plugin->name()), qPrintable(plugin->vendor()),
-			qPrintable(file));
-	m_parameters.rebuild(m_plugin, this,
-			[this](uint32_t id, float value) { onParameterChanged(id, value); });
-	m_plugin->setExternalParameterCallback(
-			[this](uint32_t id, float value) { m_parameters.setFromPluginValue(id, value); });
+	auto* plugin = new Vst3Plugin();
+	const double sampleRate = Engine::audioEngine()->outputSampleRate();
+	const int32_t blockSize = static_cast<int32_t>(Engine::audioEngine()->framesPerPeriod());
+	if (!plugin->load(resolved, uid, false, sampleRate, blockSize, error))
+	{
+		qWarning("[VST3] Failed to load effect from %s: %s",
+				qPrintable(resolved), qPrintable(error));
+		delete plugin;
+		m_pluginFile = PathUtil::toShortestRelative(resolved);
+		m_classUID = uid;
+		m_loadError = error;
+		collectErrorForUI(tr("The VST3 effect %1 could not be loaded: %2")
+				.arg(resolved, error.isEmpty() ? tr("unknown error") : error));
+		return false;
+	}
 
-	delete tf;
+	m_pluginFile = PathUtil::toShortestRelative(resolved);
+	m_classUID = plugin->classUID();
+	m_loadError.clear();
+	qWarning("[VST3] Loaded effect '%s' (%s) from %s",
+			qPrintable(plugin->name()), qPrintable(plugin->vendor()), qPrintable(resolved));
+
+	{
+		QWriteLocker locker(&m_pluginLock);
+		m_plugin = plugin;
+		m_parameters.rebuild(m_plugin, this,
+				[this](uint32_t id, float value) { onParameterChanged(id, value); });
+		m_plugin->setExternalParameterCallback(this,
+				[this](uint32_t id, float value) { m_parameters.setFromPluginValue(id, value); });
+	}
+	setDontRun(false);
 	return true;
 }
-
 
 
 void Vst3Effect::closePlugin()
 {
 	delete m_paramDialog;
-	QMutexLocker locker(&m_pluginMutex);
+	m_paramDialog = nullptr;
+	QWriteLocker locker(&m_pluginLock);
 	m_parameters.clear();
 	if (m_plugin)
 	{
-		m_plugin->setExternalParameterCallback({});
+		m_plugin->setExternalParameterCallback(nullptr, {});
 		delete m_plugin;
 		m_plugin = nullptr;
 	}
 }
 
-
+} // namespace lmms
 
 extern "C"
 {
 
-// necessary for getting instance out of shared lib
-PLUGIN_EXPORT Plugin * lmms_plugin_main( Model * _parent, void * _data )
+PLUGIN_EXPORT lmms::Plugin* lmms_plugin_main(lmms::Model* parent, void* data)
 {
-	return new Vst3Effect( _parent,
-		static_cast<const Plugin::Descriptor::SubPluginFeatures::Key *>(
-								_data ) );
+	return new lmms::Vst3Effect(parent,
+			static_cast<const lmms::Plugin::Descriptor::SubPluginFeatures::Key*>(data));
 }
 
-}
-
-
-} // namespace lmms
+} // extern "C"

@@ -71,11 +71,12 @@ if(MSVC)
 	target_compile_options(vst3sdk_hosting PRIVATE /WX-)
 endif()
 
-cmake_language(CALL QT${QT_VERSION_MAJOR}_WRAP_CPP VST3BASE_MOC Vst3ParamDialog.h)
+cmake_language(CALL QT${QT_VERSION_MAJOR}_WRAP_CPP VST3BASE_MOC Vst3ParamDialog.h Vst3SubPluginFeatures.h)
 
 add_library(vst3base STATIC
 	Vst3Plugin.cpp
 	Vst3ParamDialog.cpp
+	Vst3SubPluginFeatures.cpp
 	${VST3BASE_MOC}
 )
 target_include_directories(vst3base PUBLIC

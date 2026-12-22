@@ -27,9 +27,12 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QReadWriteLock>
+#include <QStringList>
 #include <QVBoxLayout>
 
 #include "EffectControlDialog.h"
+#include "PathUtil.h"
 #include "Vst3Effect.h"
 #include "Vst3ParamDialog.h"
 
@@ -43,161 +46,254 @@ Vst3EffectControls::Vst3EffectControls(Vst3Effect* effect) :
 }
 
 
-
-void Vst3EffectControls::saveSettings( QDomDocument & _doc, QDomElement & _this )
+void Vst3EffectControls::saveSettings(QDomDocument& doc, QDomElement& parent)
 {
-	_this.setAttribute( "plugin", m_effect->m_key.attributes.value("file") );
-	QMutexLocker locker( &m_effect->m_pluginMutex );
-	if( m_effect->m_plugin != nullptr )
+	parent.setAttribute("plugin", m_effect->pluginFile());
+	parent.setAttribute("classuid", m_effect->classUID());
+	QWriteLocker locker(&m_effect->m_pluginLock);
+	m_guiVisible = m_effect->m_plugin != nullptr && m_effect->m_plugin->editorVisible();
+	parent.setAttribute("guivisible", m_guiVisible ? 1 : 0);
+	if (m_effect->m_plugin != nullptr)
 	{
-		_this.setAttribute( "guivisible", m_effect->m_plugin->editorVisible() ? 1 : 0 );
 		const QByteArray state = m_effect->m_plugin->saveState();
-		if( !state.isEmpty() )
-			_this.setAttribute( "state", QString::fromLatin1( state.toBase64() ) );
-		m_effect->m_parameters.saveSettings( _doc, _this );
+		if (!state.isEmpty())
+		{
+			parent.setAttribute("state", QString::fromLatin1(state.toBase64()));
+		}
+		m_effect->m_parameters.saveSettings(doc, parent);
 	}
 }
 
 
-
-void Vst3EffectControls::loadSettings( const QDomElement & _this )
+void Vst3EffectControls::loadSettings(const QDomElement& element)
 {
-	QMutexLocker locker( &m_effect->m_pluginMutex );
-	if( m_effect->m_plugin != nullptr )
+	QWriteLocker locker(&m_effect->m_pluginLock);
+	m_guiVisible = element.attribute("guivisible").toInt() != 0;
+	if (m_effect->m_plugin == nullptr)
 	{
-		m_guiVisible = _this.attribute( "guivisible" ).toInt();
+		return;
+	}
+	const QString state = element.attribute("state");
+	if (!state.isEmpty())
+	{
+		m_effect->m_plugin->loadState(QByteArray::fromBase64(state.toLatin1()));
+	}
+	m_effect->m_parameters.loadSettings(element);
+	m_effect->m_parameters.syncNonAutomatedFromPlugin();
 
-		const QString state = _this.attribute( "state" );
-		if( !state.isEmpty() )
-			m_effect->m_plugin->loadState( QByteArray::fromBase64( state.toLatin1() ) );
-
-		m_effect->m_parameters.loadSettings( _this );
-		m_effect->m_parameters.syncNonAutomatedFromPlugin();
-
-		if( m_guiVisible )
-			m_effect->m_plugin->showEditor();
-		else
-			m_effect->m_plugin->hideEditor();
+	if (m_guiVisible && m_effect->m_plugin->hasEditor())
+	{
+		m_effect->m_plugin->showEditor();
+	}
+	else
+	{
+		m_effect->m_plugin->hideEditor();
 	}
 }
-
 
 
 int Vst3EffectControls::controlCount()
 {
-	return m_effect->m_plugin != nullptr ? 1 : 0;
+	// Always expose the control dialog so load errors and the reload action
+	// remain reachable.
+	return 1;
 }
-
 
 
 gui::EffectControlDialog* Vst3EffectControls::createView()
 {
-	auto* dialog = new gui::Vst3EffectControlDialog( this );
-	return dialog;
+	return new gui::Vst3EffectControlDialog(this);
 }
-
 
 
 void Vst3EffectControls::togglePluginUi()
 {
-	QMutexLocker locker( &m_effect->m_pluginMutex );
-	if( m_effect->m_plugin != nullptr )
+	QReadLocker locker(&m_effect->m_pluginLock);
+	if (m_effect->m_plugin == nullptr)
 	{
-		m_effect->m_plugin->toggleEditor();
-		m_guiVisible = m_effect->m_plugin->editorVisible();
+		return;
+	}
+	if (m_effect->m_plugin->editorVisible())
+	{
+		m_effect->m_plugin->hideEditor();
+		m_guiVisible = false;
+	}
+	else if (m_effect->m_plugin->hasEditor())
+	{
+		m_effect->m_plugin->showEditor();
+		m_guiVisible = true;
 	}
 }
-
 
 
 namespace gui
 {
 
-Vst3EffectControlDialog::Vst3EffectControlDialog( Vst3EffectControls * _controls ) :
-	EffectControlDialog( _controls ),
-	m_controls( _controls )
+Vst3EffectControlDialog::Vst3EffectControlDialog(Vst3EffectControls* controls) :
+	EffectControlDialog(controls),
+	m_controls(controls)
 {
-	auto* layout = new QVBoxLayout( this );
+	auto* layout = new QVBoxLayout(this);
+	layout->setContentsMargins(8, 8, 8, 8);
+	layout->setSpacing(4);
 
-	auto* nameLabel = new QLabel( this );
-	if( _controls->vst3Effect() )
-	{
-		auto* effect = _controls->vst3Effect();
-		if( effect->plugin() )
-		{
-			auto* p = effect->plugin();
-			nameLabel->setText( p->name().isEmpty()
-				? tr( "VST3 plug-in" )
-				: p->name() + ( p->vendor().isEmpty()
-					? QString()
-					: QStringLiteral(" by ") + p->vendor() ) );
-		}
-		else
-			nameLabel->setText( tr( "No VST3 plug-in loaded" ) );
-	}
-	layout->addWidget( nameLabel );
+	m_nameLabel = new QLabel(this);
+	QFont bold = m_nameLabel->font();
+	bold.setBold(true);
+	m_nameLabel->setFont(bold);
+	m_nameLabel->setWordWrap(true);
+	layout->addWidget(m_nameLabel);
+
+	m_infoLabel = new QLabel(this);
+	m_infoLabel->setWordWrap(true);
+	layout->addWidget(m_infoLabel);
+
+	m_errorLabel = new QLabel(this);
+	m_errorLabel->setWordWrap(true);
+	m_errorLabel->setStyleSheet(QStringLiteral("color: #ff7b7b;"));
+	m_errorLabel->hide();
+	layout->addWidget(m_errorLabel);
 
 	auto* buttons = new QHBoxLayout;
-	m_toggleButton = new QPushButton( tr( "Plug-in GUI" ), this );
-	m_toggleButton->setCheckable( true );
-	connect( m_toggleButton, &QPushButton::clicked, this,
-			&Vst3EffectControlDialog::togglePluginUi );
+	m_toggleButton = new QPushButton(tr("Plug-in GUI"), this);
+	m_toggleButton->setCheckable(true);
+	m_toggleButton->setToolTip(tr("Show or hide the plug-in's own editor window"));
+	connect(m_toggleButton, &QPushButton::clicked, this,
+			&Vst3EffectControlDialog::togglePluginUi);
 
-	auto* paramsButton = new QPushButton( tr( "Parameters..." ), this );
-	connect( paramsButton, &QPushButton::clicked, this,
-			&Vst3EffectControlDialog::manageParameters );
+	m_paramsButton = new QPushButton(tr("Parameters..."), this);
+	connect(m_paramsButton, &QPushButton::clicked, this,
+			&Vst3EffectControlDialog::manageParameters);
 
-	auto* closeButton = new QPushButton( tr( "Close" ), this );
-	connect( closeButton, &QPushButton::clicked, this, &QWidget::close );
+	m_reloadButton = new QPushButton(tr("Reload"), this);
+	m_reloadButton->setToolTip(tr("Reload the effect and restore its state"));
+	connect(m_reloadButton, &QPushButton::clicked, this,
+			&Vst3EffectControlDialog::reloadPlugin);
 
-	buttons->addWidget( m_toggleButton );
-	buttons->addWidget( paramsButton );
+	auto* notesOffButton = new QPushButton(tr("Notes off"), this);
+	connect(notesOffButton, &QPushButton::clicked, this,
+			&Vst3EffectControlDialog::noteOffAll);
+
+	auto* closeButton = new QPushButton(tr("Close"), this);
+	connect(closeButton, &QPushButton::clicked, this, &QWidget::close);
+
+	buttons->addWidget(m_toggleButton);
+	buttons->addWidget(m_paramsButton);
+	buttons->addWidget(m_reloadButton);
+	buttons->addWidget(notesOffButton);
 	buttons->addStretch();
-	buttons->addWidget( closeButton );
-	layout->addLayout( buttons );
+	buttons->addWidget(closeButton);
+	layout->addLayout(buttons);
 
-	if( _controls->vst3Effect() )
-	{
-		auto* effect = _controls->vst3Effect();
-		if( effect->plugin() )
-		{
-			m_toggleButton->setChecked( effect->plugin()->editorVisible() );
-			m_toggleButton->setEnabled( effect->plugin()->hasEditor() );
-		}
-		else
-			m_toggleButton->setEnabled( false );
-	}
+	updateState();
 }
 
+
+void Vst3EffectControlDialog::updateState()
+{
+	auto* effect = m_controls->vst3Effect();
+	if (!effect)
+	{
+		return;
+	}
+	QReadLocker locker(&effect->m_pluginLock);
+	Vst3Plugin* p = effect->plugin();
+	if (p != nullptr)
+	{
+		m_nameLabel->setText(p->name().isEmpty() ? tr("VST3 effect") : p->name());
+		QStringList info;
+		if (!p->vendor().isEmpty()) { info << p->vendor(); }
+		if (!p->version().isEmpty()) { info << p->version(); }
+		if (!p->subCategories().isEmpty())
+		{
+			QString subs = p->subCategories();
+			info << subs.replace('|', QStringLiteral(", "));
+		}
+		const QString abs = PathUtil::toAbsolute(effect->pluginFile());
+		if (!abs.isEmpty()) { info << abs; }
+		m_infoLabel->setText(info.join(QStringLiteral("  ·  ")));
+		m_errorLabel->hide();
+		const bool hasEditor = p->hasEditor();
+		m_toggleButton->setEnabled(hasEditor);
+		m_toggleButton->setChecked(hasEditor && p->editorVisible());
+		m_paramsButton->setEnabled(true);
+		m_reloadButton->setEnabled(!effect->pluginFile().isEmpty());
+	}
+	else
+	{
+		m_nameLabel->setText(tr("VST3 effect not loaded"));
+		const QString abs = effect->pluginFile().isEmpty()
+				? QString() : PathUtil::toAbsolute(effect->pluginFile());
+		m_infoLabel->setText(abs);
+		if (!effect->loadError().isEmpty())
+		{
+			m_errorLabel->setText(effect->loadError());
+			m_errorLabel->show();
+		}
+		else
+		{
+			m_errorLabel->hide();
+		}
+		m_toggleButton->setEnabled(false);
+		m_toggleButton->setChecked(false);
+		m_paramsButton->setEnabled(false);
+		m_reloadButton->setEnabled(!effect->pluginFile().isEmpty());
+	}
+}
 
 
 void Vst3EffectControlDialog::togglePluginUi()
 {
 	m_controls->togglePluginUi();
-	auto* effect = m_controls->vst3Effect();
-	if( effect && effect->plugin() )
-		m_toggleButton->setChecked( effect->plugin()->editorVisible() );
+	updateState();
 }
-
 
 
 void Vst3EffectControlDialog::manageParameters()
 {
 	auto* effect = m_controls->vst3Effect();
-	if( !effect || !effect->plugin() )
+	if (!effect)
+	{
 		return;
-	if( effect->paramDialog() )
+	}
+	{
+		QReadLocker locker(&effect->m_pluginLock);
+		if (!effect->plugin())
+		{
+			return;
+		}
+	}
+	if (effect->paramDialog())
 	{
 		effect->paramDialog()->raise();
 		effect->paramDialog()->activateWindow();
 		return;
 	}
-	auto* dialog = new Vst3ParamDialog( effect->plugin(), &effect->m_parameters, nullptr );
+	// Keep the effect alive: Vst3ParamDialog is a top-level dialog with
+	// WA_DeleteOnClose, and closePlugin() deletes it if it is still open.
+	auto* dialog = new Vst3ParamDialog(effect->plugin(), &effect->m_parameters, nullptr);
 	effect->paramDialog() = dialog;
 	dialog->show();
 }
 
 
+void Vst3EffectControlDialog::reloadPlugin()
+{
+	if (auto* effect = m_controls->vst3Effect())
+	{
+		effect->reloadPlugin();
+	}
+	updateState();
+}
+
+
+void Vst3EffectControlDialog::noteOffAll()
+{
+	if (auto* effect = m_controls->vst3Effect())
+	{
+		effect->noteOffAll();
+	}
+}
 
 } // namespace gui
 } // namespace lmms

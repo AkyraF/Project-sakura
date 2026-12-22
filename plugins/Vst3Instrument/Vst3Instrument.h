@@ -26,8 +26,11 @@
 #define LMMS_VST3_INSTRUMENT_H
 
 #include <QDialog>
-#include <QMutex>
 #include <QPointer>
+#include <QReadWriteLock>
+
+#include <array>
+#include <atomic>
 
 #include "Instrument.h"
 #include "InstrumentView.h"
@@ -40,6 +43,8 @@ class QPushButton;
 namespace lmms
 {
 
+class Vst3RegionClip;
+
 namespace gui
 {
 class Vst3InstrumentView;
@@ -49,7 +54,8 @@ class Vst3Instrument : public Instrument
 {
 	Q_OBJECT
 public:
-	Vst3Instrument(InstrumentTrack* instrumentTrack);
+	Vst3Instrument(InstrumentTrack* instrumentTrack,
+			const Descriptor::SubPluginFeatures::Key* key = nullptr);
 	~Vst3Instrument() override;
 
 	void play(SampleFrame* workingBuffer) override;
@@ -59,27 +65,75 @@ public:
 	void loadSettings(const QDomElement& element) override;
 	QString nodeName() const override;
 
-	// Load a .vst3 bundle (or module file). uid optionally selects a
-	// specific audio-effect class (empty = first instrument class).
-	// Called from the GUI thread (file dialog, drag & drop, loadSettings).
-	void loadFile(const QString& file, const QString& uid = QString());
+	// Plugin::loadFile override (used for drag & drop / .vst3 file association).
+	void loadFile(const QString& file) override;
+	// Load a .vst3 bundle or module. uid optionally selects a class inside a
+	// multi-class bundle (empty = first instrument class).
+	void loadFile(const QString& file, const QString& uid, bool showGui = true);
 	void closePlugin();
+	void reloadPlugin();
+	void noteOffAll();
+
+	// VST3 timing region: the plug-in's own timeline is shown as a movable,
+	// waveform-bearing clip; its left edge offsets the plug-in transport.
+	bool regionMode() const { return m_regionMode; }
+	void setRegionMode(bool on);
+	Vst3RegionClip* regionClip() const;
+	bool openPluginEditor() override;
+	void refreshRegionPreview() override;
+	void onTrackClipsLoaded() override;
+	void onClipDragEnded(Clip* clip) override;
 
 	gui::PluginView* instantiateView(QWidget* parent) override;
 
 	Vst3Plugin* plugin() const { return m_plugin; }
 	Vst3ParameterSet& parameterSet() { return m_parameters; }
+	// Relative plugin path as stored in projects (use PathUtil::toAbsolute to load).
 	const QString& pluginFile() const { return m_pluginFile; }
+	QString absolutePluginFile() const;
+	const QString& classUID() const { return m_classUID; }
+	const QString& loadError() const { return m_loadError; }
 
 private:
 	Vst3Plugin::Context makeContext() const;
 	void onParameterChanged(uint32_t id, float value);
+	bool loadPluginInternal(const QString& file, const QString& uid, bool showGui,
+			QString* errorOut = nullptr);
+	void performPendingLoad();
+	void maybeRenameTrack();
+	bool isExternalTimelinePlugin() const;
+	bool canUseRegion() const;
+	Vst3RegionClip* ensureRegionClip();
+	void removeRegionClips();
+	void renderRegionPreview(Vst3RegionClip* clip);
+	void captureLivePeaks(const Vst3Plugin::Context& ctx, const SampleFrame* buffer, int frames);
+	void requestLiveCommit();
+	void commitLiveCapture();
+	bool m_regionMode = false;
 
-	QMutex m_pluginMutex;
+	// Live waveform capture: peaks of the plug-in's real output along the
+	// song timeline, bucketed at a fixed tick resolution. Written by the
+	// audio thread, read by the GUI thread when copying into the region clip.
+	static constexpr int kCaptureBuckets = 4096;
+	static constexpr tick_t kCaptureTickStep = 6; // 1/32 note
+	std::array<std::atomic<float>, kCaptureBuckets> m_capturePeaks{};
+	std::atomic<tick_t> m_capturePlayTicks{0};
+	bool m_wasPlaying = false;
+	std::atomic<int> m_captureBlocks{0};
+	std::atomic<bool> m_captureCommitQueued{false};
+	std::atomic<bool> m_hasLiveCapture{false};
+
+	// Read lock: audio/MIDI/parameter threads (non-blocking). Write lock:
+	// plugin load/teardown/state on the GUI thread.
+	QReadWriteLock m_pluginLock;
 	Vst3Plugin* m_plugin = nullptr;
 	Vst3ParameterSet m_parameters;
+	// Stored relative to a known base when possible (for project files).
 	QString m_pluginFile;
 	QString m_classUID;
+	QString m_loadError;
+	QString m_pendingFile;
+	QString m_pendingUid;
 	QPointer<QDialog> m_paramDialog;
 
 	friend class gui::Vst3InstrumentView;
@@ -96,8 +150,12 @@ public:
 	~Vst3InstrumentView() override = default;
 
 protected slots:
-	void openPlugin();
+	void openPluginFile();
+	void openPluginFolder();
+	void reloadPlugin();
 	void toggleGui();
+	void toggleRegion();
+	void refreshPreview();
 	void manageParameters();
 	void noteOffAll();
 	void refresh();
@@ -108,10 +166,19 @@ protected:
 	void modelChanged() override;
 
 private:
+	void loadPath(const QString& path);
+
 	Vst3Instrument* m_instrument = nullptr;
 	QLabel* m_nameLabel = nullptr;
+	QLabel* m_infoLabel = nullptr;
 	QLabel* m_fileLabel = nullptr;
-	QPushButton* m_toggleGuiButton = nullptr;
+	QLabel* m_errorLabel = nullptr;
+	QPushButton* m_guiButton = nullptr;
+	QPushButton* m_paramsButton = nullptr;
+	QPushButton* m_reloadButton = nullptr;
+	QPushButton* m_notesOffButton = nullptr;
+	QPushButton* m_regionButton = nullptr;
+	QPushButton* m_previewButton = nullptr;
 };
 
 } // namespace gui

@@ -51,6 +51,20 @@ low-CPU experience on a normal PC (see Performance below).
 ### VST hosting
 - Native in-process VST3 hosting (instruments and effects) via the
   Steinberg VST3 SDK — no wrapper processes
+- Single-file `.vst3` plug-ins and `.vst3` bundle folders are discovered
+  automatically; instrument and effect classes appear as sub-plugins in the
+  Plugin Browser, with a scan cache and off-GUI-thread loading
+- **Movable VST3 timing region**: on VST3 instrument tracks a region clip
+  can be shown over the track whose left edge offsets the plug-in's own
+  timeline relative to LMMS tracks, with playback gated to the region. The
+  region draws a real waveform of the plug-in's output (rendered from the
+  track's notes and captured live while playing). Use the **Timing region**
+  / **Refresh preview** buttons on the instrument, or right-click the
+  region. Region mode is enabled automatically for external-timeline
+  plug-ins such as VOCALOID VSTi / Synthesizer V / OpenUtau; region state
+  and waveform cache are saved with the project
+- VOCALOID6 VSTi is supported (plug-ins that return `kNotImplemented` from
+  `setProcessing` are handled)
 - VST2 hosting via Vestige
 
 ## Editing
@@ -89,7 +103,7 @@ launch_fork.bat       :: run dist\UtamsSakura.exe
 
 `sync_dist.ps1` assembles a standalone `dist\` (exe renamed
 `UtamsSakura.exe`, runtime DLLs, `plugins\`, `data\`). The distribution
-zip `Utams-Sakura-1.2-win64.zip` is built from `dist\` (config excluded).
+zip `Utams-Sakura-1.3-win64.zip` is built from `dist\` (config excluded).
 
 ## Notes
 - A Sega Genesis chip instrument is included in the source and builds as

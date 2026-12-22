@@ -5,6 +5,7 @@ set(LMMS_SRCS
 	tracks/MidiClip.cpp
 	tracks/PatternTrack.cpp
 	tracks/SampleTrack.cpp
+	tracks/Vst3RegionClip.cpp
 
 	PARENT_SCOPE
 )

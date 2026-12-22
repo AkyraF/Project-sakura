@@ -313,8 +313,7 @@ void Track::loadTrack(const QDomElement& element, bool presetMode)
 			&& node.nodeName() != "solo"
 			&& !node.toElement().attribute( "metadata" ).toInt() )
 			{
-				Clip * clip = createClip(
-								TimePos( 0 ) );
+				Clip * clip = createClipForXml( node.toElement() );
 				clip->restoreState( node.toElement() );
 			}
 		}
@@ -326,6 +325,7 @@ void Track::loadTrack(const QDomElement& element, bool presetMode)
 	{
 		m_height = storedHeight;
 	}
+	onClipsLoaded();
 }
 
 void Track::savePreset(QDomDocument & doc, QDomElement & element)
@@ -348,6 +348,15 @@ void Track::loadSettings(const QDomElement& element)
 {
 	// Assume that everything should be loaded if we are called through SerializingObject::loadSettings 
 	loadTrack(element, false);
+}
+
+
+
+
+Clip * Track::createClipForXml( const QDomElement & element )
+{
+	Q_UNUSED( element );
+	return createClip( TimePos( 0 ) );
 }
 
 

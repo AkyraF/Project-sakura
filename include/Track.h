@@ -106,6 +106,11 @@ public:
 
 	virtual gui::TrackView * createView( gui::TrackContainerView * view ) = 0;
 	virtual Clip * createClip( const TimePos & pos ) = 0;
+	// Creates the right clip type when restoring project XML. Tracks with
+	// extra clip types (e.g. VST3 timing regions) override this.
+	virtual Clip * createClipForXml( const QDomElement & element );
+	// Called after loadTrack has restored the track settings and all clips.
+	virtual void onClipsLoaded() {}
 
 	virtual void saveTrackSpecificSettings(QDomDocument& doc, QDomElement& parent, bool presetMode) = 0;
 	virtual void loadTrackSpecificSettings( const QDomElement & element ) = 0;
