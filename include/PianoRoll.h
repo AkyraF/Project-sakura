@@ -485,10 +485,19 @@ private:
 
 	MidiClip* m_midiClip;
 	NoteVector m_ghostNotes;
+	// Project tick that local tick 0 of the ghost clip corresponds to
+	// (ghost clip startPosition + startTimeOffset). Ghost notes are drawn
+	// in global song time, aligned with the open clip's notes.
+	int m_ghostContentStartTick = 0;
 
 	inline const NoteVector & ghostNotes() const
 	{
 		return m_ghostNotes;
+	}
+
+	inline int ghostContentStartTick() const
+	{
+		return m_ghostContentStartTick;
 	}
 
 	QScrollBar * m_leftRightScroll;
