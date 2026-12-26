@@ -114,8 +114,35 @@ void MidiClipView::openInPianoRollAt(int focusLocalTick)
 
 void MidiClipView::setGhostInPianoRoll()
 {
+	// Set every selected MIDI clip of this track as the ghost, so several
+	// sections of a reference/timer track form one complete ghost layer.
+	// (getClickedClips() returns the selection only when this clip is in it,
+	// otherwise just this clip, matching the other batch clip actions.)
+	QVector<MidiClip*> clips;
+	if( m_clip != nullptr )
+	{
+		Track* const clickedTrack = m_clip->getTrack();
+		for( ClipView* clipView : getClickedClips() )
+		{
+			auto* midiView = dynamic_cast<MidiClipView*>( clipView );
+			if( midiView == nullptr )
+			{
+				continue;
+			}
+			MidiClip* clip = midiView->getMidiClip();
+			if( clip != nullptr && clip->getTrack() == clickedTrack &&
+					!clip->notes().empty() )
+			{
+				clips.append( clip );
+			}
+		}
+		if( !clips.contains( m_clip ) && !m_clip->notes().empty() )
+		{
+			clips.append( m_clip );
+		}
+	}
 	auto pRoll = getGUI()->pianoRoll();
-	pRoll->setGhostMidiClip(m_clip);
+	pRoll->setGhostMidiClips( clips );
 	pRoll->parentWidget()->show();
 	pRoll->show();
 	pRoll->setFocus();
@@ -211,7 +238,20 @@ void MidiClipView::constructContextMenu( QMenu * _cm )
 	connect( a, SIGNAL(triggered(bool)),
 					this, SLOT(openInPianoRoll()));
 
-	auto b = new QAction(embed::getIconPixmap("ghost_note"), tr("Set as ghost in piano-roll"), _cm);
+	int ghostClipCount = 0;
+	for( ClipView* clipView : getClickedClips() )
+	{
+		if( auto* midiView = dynamic_cast<MidiClipView*>( clipView );
+				midiView != nullptr && midiView->getMidiClip() != nullptr &&
+				midiView->getMidiClip()->getTrack() == m_clip->getTrack() )
+		{
+			++ghostClipCount;
+		}
+	}
+	auto b = new QAction(embed::getIconPixmap("ghost_note"),
+		ghostClipCount > 1
+			? tr("Set selected clips as ghost in piano-roll")
+			: tr("Set as ghost in piano-roll"), _cm);
 	if( m_clip->empty() ) { b->setEnabled( false ); }
 	_cm->insertAction( _cm->actions()[1], b );
 	connect( b, SIGNAL(triggered(bool)),

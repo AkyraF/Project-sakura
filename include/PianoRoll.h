@@ -28,6 +28,7 @@
 #define LMMS_GUI_PIANO_ROLL_H
 
 #include <QMap>
+#include <QVector>
 #include <QWidget>
 #include <QOpenGLWidget>
 
@@ -133,6 +134,8 @@ public:
 	// focusLocalTick >= 0: open scrolled to that clip-local tick
 	// (the section clicked in the song editor) instead of clip start.
 	void setCurrentMidiClip( MidiClip* newMidiClip, int focusLocalTick = -1 );
+	// Composite ghost from one or more clips (notes stored in song ticks).
+	void setGhostMidiClips( const QVector<MidiClip*>& newMidiClips );
 	void setGhostMidiClip( MidiClip* newMidiClip );
 	void loadGhostNotes( const QDomElement & de );
 	void loadMarkedSemiTones(const QDomElement & de);
@@ -484,20 +487,14 @@ private:
 	int resizeGripWidth(const Note& note) const;
 
 	MidiClip* m_midiClip;
+	// Ghost notes are stored with absolute song-tick positions so clips
+	// selected from anywhere on the timeline (multiple sections of one
+	// reference track) stay aligned with the open clip everywhere.
 	NoteVector m_ghostNotes;
-	// Project tick that local tick 0 of the ghost clip corresponds to
-	// (ghost clip startPosition + startTimeOffset). Ghost notes are drawn
-	// in global song time, aligned with the open clip's notes.
-	int m_ghostContentStartTick = 0;
 
 	inline const NoteVector & ghostNotes() const
 	{
 		return m_ghostNotes;
-	}
-
-	inline int ghostContentStartTick() const
-	{
-		return m_ghostContentStartTick;
 	}
 
 	QScrollBar * m_leftRightScroll;
@@ -717,6 +714,7 @@ public:
 
 	const MidiClip* currentMidiClip() const;
 	void setCurrentMidiClip( MidiClip* clip, int focusLocalTick = -1 );
+	void setGhostMidiClips( const QVector<MidiClip*>& clips );
 	void setGhostMidiClip( MidiClip* clip );
 
 	int quantization() const;

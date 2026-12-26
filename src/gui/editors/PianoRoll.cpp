@@ -1112,26 +1112,44 @@ void PianoRoll::markSemiTone(SemiToneMarkerAction i, bool fromMenu)
 
 void PianoRoll::setGhostMidiClip( MidiClip* newMidiClip )
 {
-	// Expects a pointer to a MIDI clip or nullptr.
+	if( newMidiClip != nullptr )
+	{
+		setGhostMidiClips( QVector<MidiClip*>{ newMidiClip } );
+	}
+	else
+	{
+		setGhostMidiClips( QVector<MidiClip*>() );
+	}
+}
+
+
+void PianoRoll::setGhostMidiClips( const QVector<MidiClip*>& newMidiClips )
+{
+	// Copies the notes of one or more clips (normally several sections of
+	// one reference track) into the ghost layer. Positions are stored in
+	// absolute song ticks so paintEvent() can align them with the open clip.
 	for( Note *note : m_ghostNotes )
 	{
 		delete note;
 	}
 	m_ghostNotes.clear();
-	m_ghostContentStartTick = 0;
-	if( newMidiClip != nullptr )
+	for( MidiClip* clip : newMidiClips )
 	{
-		// Remember where the ghost clip sits on the song timeline. The
-		// notes themselves stay clip-local; paintEvent() adds
-		// ghostContentStartTick - openClipContentStart so ghosts line up
-		// with the notes of the viewed clip in global song time.
-		m_ghostContentStartTick = newMidiClip->startPosition().getTicks() +
-			newMidiClip->startTimeOffset().getTicks();
-		for( Note *note : newMidiClip->notes() )
+		if( clip == nullptr )
 		{
-			auto new_note = new Note(note->length(), note->pos(), note->key());
+			continue;
+		}
+		const int clipStart = clip->startPosition().getTicks() +
+			clip->startTimeOffset().getTicks();
+		for( Note *note : clip->notes() )
+		{
+			const int absPos = clipStart + note->pos().getTicks();
+			auto new_note = new Note( note->length(), TimePos( absPos ), note->key() );
 			m_ghostNotes.push_back( new_note );
 		}
+	}
+	if( !m_ghostNotes.empty() )
+	{
 		emit ghostClipSet( true );
 	}
 	update();
@@ -1146,15 +1164,23 @@ void PianoRoll::loadGhostNotes( const QDomElement & de )
 		delete note;
 	}
 	m_ghostNotes.clear();
-	m_ghostContentStartTick = de.attribute( "start", "0" ).toInt();
 	if( de.isElement() )
 	{
+		// Current format stores absolute song ticks. Older files stored
+		// clip-local ticks, optionally with a "start" attribute added by
+		// an earlier version; convert those to absolute ticks on load.
+		const bool absolute = de.hasAttribute( "absolute" );
+		const int legacyStart = de.attribute( "start", "0" ).toInt();
 		QDomNode node = de.firstChild();
 		while( !node.isNull() )
 		{
 			auto n = new Note;
 			n->restoreState( node.toElement() );
 			n->setVolume(DefaultVolume);
+			if( !absolute )
+			{
+				n->setPos( TimePos( n->pos().getTicks() + legacyStart ) );
+			}
 			m_ghostNotes.push_back( n );
 			node = node.nextSibling();
 		}
@@ -5916,15 +5942,11 @@ void PianoRoll::paintGL()
 		// -- Begin ghost MIDI clip
 		if( !m_ghostNotes.empty() )
 		{
-			// Ghost notes are stored relative to their own clip's timeline
-			// origin. Shift them into the open clip's local timeline so a
-			// ghost and the viewed clip are aligned in global song time
-			// (e.g. a long "timer" clip starting at bar 1 referenced while
-			// editing a clip that starts at bar 20).
+			// Ghost notes are stored in absolute song ticks; subtract the
+			// open clip's timeline origin to draw them in its local view.
 			const int openContentStart =
 				m_midiClip->startPosition().getTicks() +
 				m_midiClip->startTimeOffset().getTicks();
-			const int ghostTickShift = m_ghostContentStartTick - openContentStart;
 			for( const Note *note : m_ghostNotes )
 			{
 				int len_ticks = note->length();
@@ -5938,7 +5960,7 @@ void PianoRoll::paintGL()
 					len_ticks = 4;
 				}
 
-				int pos_ticks = note->pos().getTicks() + ghostTickShift;
+				int pos_ticks = note->pos().getTicks() - openContentStart;
 
 				int note_width = len_ticks * m_ppb / TimePos::ticksPerBar();
 				const int x = (int)std::lround((pos_ticks - m_currentPosition.getTicks()) * (double)m_ppb / TimePos::ticksPerBar());
@@ -8476,6 +8498,12 @@ const MidiClip* PianoRollWindow::currentMidiClip() const
 
 
 
+void PianoRollWindow::setGhostMidiClips( const QVector<MidiClip*>& clips )
+{
+	m_editor->setGhostMidiClips( clips );
+}
+
+
 void PianoRollWindow::setGhostMidiClip( MidiClip* clip )
 {
 	m_editor->setGhostMidiClip( clip );
@@ -8609,7 +8637,7 @@ void PianoRollWindow::saveSettings( QDomDocument & doc, QDomElement & de )
 	if( !m_editor->ghostNotes().empty() )
 	{
 		QDomElement ghostNotesRoot = doc.createElement( "ghostnotes" );
-		ghostNotesRoot.setAttribute( "start", m_editor->ghostContentStartTick() );
+		ghostNotesRoot.setAttribute( "absolute", "1" );
 		for( Note *note : m_editor->ghostNotes() )
 		{
 			QDomElement ghostNoteNode = doc.createElement( "ghostnote" );
