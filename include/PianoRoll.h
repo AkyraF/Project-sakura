@@ -585,6 +585,12 @@ private:
 	bool m_zoomYDirty = false;
 	QLabel * m_lyricLabel = nullptr;
 	QLineEdit * m_lyricEdit = nullptr;
+	// Snapshot of the note(s) whose lyric was shown when the user started
+	// typing in the lyric strip. The strip is cleared to "" for mixed
+	// multi-selections, so edits (and focus-out) must only ever touch these
+	// notes, and only when the user actually changed the text.
+	QVector<Note*> m_lyricEditTargets;
+	bool m_lyricEditDirty = false;
 	QLabel * m_durationLabel = nullptr;
 	QWidget * m_utauPanel = nullptr;
 	QComboBox * m_noteColorCombo = nullptr;

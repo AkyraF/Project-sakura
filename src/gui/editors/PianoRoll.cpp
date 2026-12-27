@@ -484,21 +484,65 @@ PianoRoll::PianoRoll() :
 		connect(m_pitdPenBtn, &QPushButton::clicked, this, [this]() { m_pitdTool = 1; });
 		connect(m_pitdEraseBtn, &QPushButton::clicked, this, [this]() { m_pitdTool = 2; });
 	}
-	connect(m_lyricEdit, &QLineEdit::editingFinished, this, [this]() {
-		Note* targetNote = panelTargetNote();
-		if (!m_midiClip || !targetNote)
+	// Only treat the strip as edited when the user actually types/pastes
+	// into it. Moving notes or changing the selection must never rewrite
+	// (or clear) the lyrics of the notes. The target notes are snapshotted
+	// at the first real edit so a later selection change cannot redirect it.
+	connect(m_lyricEdit, &QLineEdit::textEdited, this, [this](const QString&) {
+		if (m_lyricEditDirty)
 			return;
-		m_midiClip->addJournalCheckPoint();
-		const QString text = m_lyricEdit->text().trimmed();
+		m_lyricEditDirty = true;
+		m_lyricEditTargets.clear();
+		if (!m_midiClip)
+			return;
+		Note* targetNote = panelTargetNote();
+		if (!targetNote)
+			return;
 		const NoteVector selected = getSelectedNotes();
 		if (targetNote->selected() && selected.size() > 1)
 		{
+			m_lyricEditTargets.reserve(static_cast<int>(selected.size()));
 			for (Note* n : selected)
-				n->setLyric(text);
+			{
+				if (n != nullptr)
+					m_lyricEditTargets.push_back(n);
+			}
 		}
 		else
 		{
-			targetNote->setLyric(text);
+			m_lyricEditTargets.push_back(targetNote);
+		}
+	});
+	connect(m_lyricEdit, &QLineEdit::editingFinished, this, [this]() {
+		if (!m_lyricEditDirty)
+			return;
+		const QString text = m_lyricEdit->text().trimmed();
+		const QVector<Note*> targets = m_lyricEditTargets;
+		m_lyricEditDirty = false;
+		m_lyricEditTargets.clear();
+		if (!m_midiClip || targets.isEmpty())
+			return;
+		const NoteVector& notes = m_midiClip->notes();
+		auto isLiveNote = [&notes](const Note* n) {
+			return n != nullptr &&
+					std::find(notes.begin(), notes.end(), n) != notes.end();
+		};
+		bool changed = false;
+		for (Note* n : targets)
+		{
+			if (isLiveNote(n) && n->lyric() != text)
+			{
+				changed = true;
+				break;
+			}
+		}
+		if (!changed)
+			return;
+		m_midiClip->addJournalCheckPoint();
+		for (Note* n : targets)
+		{
+			if (isLiveNote(n))
+				n->setLyric(text);
 		}
 		update();
 	});
@@ -4039,17 +4083,39 @@ void PianoRoll::mouseDoubleClickEvent(QMouseEvent * me )
 				QLineEdit::Normal, clickedNote->lyric(), &ok);
 		if (ok)
 		{
-			m_midiClip->addJournalCheckPoint();
+			const QString newLyric = text.trimmed();
 			const bool applyToSelection =
 					clickedNote->selected() && getSelectedNotes().size() > 1;
+			bool changed = false;
 			if (applyToSelection)
 			{
 				for (Note* n : getSelectedNotes())
-					n->setLyric(text.trimmed());
+				{
+					if (n != nullptr && n->lyric() != newLyric)
+					{
+						changed = true;
+						break;
+					}
+				}
 			}
 			else
 			{
-				clickedNote->setLyric(text.trimmed());
+				changed = clickedNote->lyric() != newLyric;
+			}
+			if (!changed)
+				return;
+			m_midiClip->addJournalCheckPoint();
+			if (applyToSelection)
+			{
+				for (Note* n : getSelectedNotes())
+				{
+					if (n != nullptr)
+						n->setLyric(newLyric);
+				}
+			}
+			else
+			{
+				clickedNote->setLyric(newLyric);
 			}
 			update();
 		}
@@ -6897,7 +6963,7 @@ void PianoRoll::updateLyricStrip()
 			}
 		}
 	}
-	if (!utau || m_lyricEdit->hasFocus())
+	if (!utau || m_lyricEdit->hasFocus() || m_lyricEditDirty)
 		return;
 	QString desired;
 	if (m_currentNote)
@@ -6907,6 +6973,20 @@ void PianoRoll::updateLyricStrip()
 		const NoteVector selected = getSelectedNotes();
 		if (selected.size() == 1)
 			desired = selected[0]->lyric();
+		else if (selected.size() > 1)
+		{
+			// Show the shared lyric if all selected notes agree;
+			// otherwise leave the strip blank (mixed selection).
+			desired = selected[0]->lyric();
+			for (size_t i = 1; i < selected.size(); ++i)
+			{
+				if (selected[i]->lyric() != desired)
+				{
+					desired.clear();
+					break;
+				}
+			}
+		}
 	}
 	if (m_lyricEdit->text() != desired)
 		m_lyricEdit->setText(desired);
