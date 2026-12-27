@@ -445,6 +445,9 @@ public:
 	UtauInstrumentView(Instrument* instrument, QWidget* parent);
 	~UtauInstrumentView() override = default;
 
+	QSize sizeHint() const override { return QSize(440, 560); }
+	QSize minimumSizeHint() const override { return sizeHint(); }
+
 protected slots:
 	void refresh();
 	void refreshStatusOnly();

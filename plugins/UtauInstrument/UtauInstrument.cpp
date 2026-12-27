@@ -46,6 +46,7 @@
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScrollArea>
 #include <QSet>
 #include <QStandardPaths>
 #include <QUuid>
@@ -6114,36 +6115,51 @@ namespace gui
 UtauInstrumentView::UtauInstrumentView(Instrument* instrument, QWidget* parent) :
 	InstrumentView(instrument, parent)
 {
-	auto* layout = new QVBoxLayout(this);
+	// Scrollable content: the UTAU panel has many controls (portrait, bank,
+	// resampler, phonemizer...). Without a scroll area the fixed-size track
+	// window squeezes the layout and widgets overlap / the piano gets cut off
+	// on smaller screens. Keep a comfortable window size and scroll instead.
+	auto* outerLayout = new QVBoxLayout(this);
+	outerLayout->setContentsMargins(0, 0, 0, 0);
+	outerLayout->setSpacing(0);
+	auto* scroll = new QScrollArea(this);
+	scroll->setWidgetResizable(true);
+	scroll->setFrameShape(QFrame::NoFrame);
+	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	outerLayout->addWidget(scroll);
+	auto* content = new QWidget(scroll);
+	auto* layout = new QVBoxLayout(content);
 	layout->setContentsMargins(8, 8, 8, 8);
+	layout->setSizeConstraint(QLayout::SetMinimumSize);
+	scroll->setWidget(content);
 
 	{
-		auto* headerTitle = new QLabel(tr("Phenomizer Engine U"), this);
+		auto* headerTitle = new QLabel(tr("Phenomizer Engine U"), content);
 		headerTitle->setStyleSheet(QStringLiteral("font-weight: bold; font-size: 16px;"));
 		layout->addWidget(headerTitle);
 		auto* headerSub = new QLabel(tr("UTAU voicebanks — piano-roll notes sing through "
-				"oto.ini banks. Pick yours below."), this);
+				"oto.ini banks. Pick yours below."), content);
 		headerSub->setWordWrap(true);
 		layout->addWidget(headerSub);
 	}
 
-	m_portraitLabel = new QLabel(this);
+	m_portraitLabel = new QLabel(content);
 	m_portraitLabel->setAlignment(Qt::AlignCenter);
 	m_portraitLabel->setVisible(false);
 	layout->addWidget(m_portraitLabel);
 
-	m_bankLabel = new QLabel(tr("No voicebank loaded"), this);
+	m_bankLabel = new QLabel(tr("No voicebank loaded"), content);
 	m_bankLabel->setWordWrap(true);
 	layout->addWidget(m_bankLabel);
 
-	m_infoLabel = new QLabel(this);
+	m_infoLabel = new QLabel(content);
 	m_infoLabel->setWordWrap(true);
 	layout->addWidget(m_infoLabel);
 
 	// Voicebank library dropdown: banks installed under the voicebanks
 	// directory from Settings -> Paths (plus common OpenUtau locations).
-	layout->addWidget(new QLabel(tr("Voicebank:"), this));
-	m_bankCombo = new CappedComboBox(this);
+	layout->addWidget(new QLabel(tr("Voicebank:"), content));
+	m_bankCombo = new CappedComboBox(content);
 	capComboPopup(m_bankCombo);
 	m_bankCombo->setToolTip(tr("Voicebanks found in the UTAU voicebanks directory "
 			"(Settings > Paths). Pick one to load it."));
@@ -6167,8 +6183,8 @@ UtauInstrumentView::UtauInstrumentView(Instrument* instrument, QWidget* parent) 
 	layout->addWidget(m_bankCombo);
 
 	auto* lyricRow = new QHBoxLayout;
-	lyricRow->addWidget(new QLabel(tr("Default lyric (notes without lyric):"), this));
-	m_defaultLyricEdit = new QLineEdit(this);
+	lyricRow->addWidget(new QLabel(tr("Default lyric (notes without lyric):"), content));
+	m_defaultLyricEdit = new QLineEdit(content);
 	m_defaultLyricEdit->setPlaceholderText(QStringLiteral("a"));
 	lyricRow->addWidget(m_defaultLyricEdit);
 	layout->addLayout(lyricRow);
@@ -6180,16 +6196,16 @@ UtauInstrumentView::UtauInstrumentView(Instrument* instrument, QWidget* parent) 
 
 	// Resampler engine menu: built-in Worldline, simple playback, or an
 	// external classic UTAU resampler executable (e.g. TIPS/fresamp).
-	layout->addWidget(new QLabel(tr("Resampler engine:"), this));
-	m_engineCombo = new QComboBox(this);
+	layout->addWidget(new QLabel(tr("Resampler engine:"), content));
+	m_engineCombo = new QComboBox(content);
 	m_engineCombo->addItems({tr("Worldline (built-in)"), tr("Simple playback"),
 			tr("External resampler (.exe)")});
 	layout->addWidget(m_engineCombo);
 
 	// Resampler library dropdown: .exe files in the resamplers directory
 	// from Settings -> Paths. Picking one switches to the external engine.
-	layout->addWidget(new QLabel(tr("External resampler:"), this));
-	m_resamplerCombo = new CappedComboBox(this);
+	layout->addWidget(new QLabel(tr("External resampler:"), content));
+	m_resamplerCombo = new CappedComboBox(content);
 	capComboPopup(m_resamplerCombo);
 	m_resamplerCombo->setToolTip(tr("Resamplers found in the UTAU resamplers directory "
 			"(Settings > Paths). Picking one selects it and switches the engine "
@@ -6212,13 +6228,13 @@ UtauInstrumentView::UtauInstrumentView(Instrument* instrument, QWidget* parent) 
 			});
 	layout->addWidget(m_resamplerCombo);
 
-	m_externalLabel = new QLabel(this);
+	m_externalLabel = new QLabel(content);
 	m_externalLabel->setWordWrap(true);
 	layout->addWidget(m_externalLabel);
 
 	auto* flagsRow = new QHBoxLayout;
-	flagsRow->addWidget(new QLabel(tr("Resampler flags:"), this));
-	m_flagsEdit = new QLineEdit(this);
+	flagsRow->addWidget(new QLabel(tr("Resampler flags:"), content));
+	m_flagsEdit = new QLineEdit(content);
 	m_flagsEdit->setPlaceholderText(QStringLiteral("e.g. g-7P86Mv100"));
 	flagsRow->addWidget(m_flagsEdit);
 	layout->addLayout(flagsRow);
@@ -6234,13 +6250,13 @@ UtauInstrumentView::UtauInstrumentView(Instrument* instrument, QWidget* parent) 
 				refresh();
 			});
 
-	layout->addWidget(new QLabel(tr("Phonemizer:"), this));
+	layout->addWidget(new QLabel(tr("Phonemizer:"), content));
 	// Two-level selection: language category first (the full UtauV
 	// list is far too long to browse flat), then the phonemizers in
 	// that category. AI-singer phonemizers are excluded (see
 	// phonemizerMenuEntries). Item data carries the registry code;
 	// legacy codes 0/1/2 keep their meaning, Direct (3) internal.
-	m_phonemizerCategoryCombo = new QComboBox(this);
+	m_phonemizerCategoryCombo = new QComboBox(content);
 	{
 		const QMap<QString, QString> langNames = {
 				{QStringLiteral("JA"), tr("Japanese")},
@@ -6290,7 +6306,7 @@ UtauInstrumentView::UtauInstrumentView(Instrument* instrument, QWidget* parent) 
 							m_phonemizerCategoryCombo->currentData().toString());
 			});
 
-	m_phonemizerCombo = new CappedComboBox(this);
+	m_phonemizerCombo = new CappedComboBox(content);
 	capComboPopup(m_phonemizerCombo);
 	m_phonemizerCombo->setToolTip(tr("How note lyrics are turned into oto aliases "
 			"(the OpenUtau/UtauV track phonemizer for this language)"));
@@ -6301,7 +6317,7 @@ UtauInstrumentView::UtauInstrumentView(Instrument* instrument, QWidget* parent) 
 			});
 	layout->addWidget(m_phonemizerCombo);
 
-	m_portamentoCheck = new QCheckBox(tr("Smooth note-to-note portamento"), this);
+	m_portamentoCheck = new QCheckBox(tr("Smooth note-to-note portamento"), content);
 	m_portamentoCheck->setToolTip(tr("On: portamento glides smoothly across the note boundary "
 		"(OpenUtau style). Off: legacy behavior, glide clipped at the note start."));
 	m_portamentoCheck->setChecked(m_instrument && m_instrument->portamentoMode() == 1);
@@ -6313,7 +6329,7 @@ UtauInstrumentView::UtauInstrumentView(Instrument* instrument, QWidget* parent) 
 
 	repopulatePhonemizerCombo(QStringLiteral("JA"));
 
-	m_renderStatusLabel = new QLabel(tr("Render status: —"), this);
+	m_renderStatusLabel = new QLabel(tr("Render status: —"), content);
 	m_renderStatusLabel->setWordWrap(true);
 	layout->addWidget(m_renderStatusLabel);
 	auto* statusTimer = new QTimer(this);
