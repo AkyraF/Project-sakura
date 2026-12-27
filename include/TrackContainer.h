@@ -107,6 +107,9 @@ public:
 	// member so the group stays contiguous. Used e.g. when cloning a grouped
 	// track. Returns true if the track ends up in the group.
 	bool addTrackToGroup(Track* track, int groupId);
+	// Moves the given tracks into an existing group, placing them right
+	// after the group's current members and keeping every group contiguous.
+	bool addTracksToGroup(const TrackList& tracks, int groupId);
 	void ungroupTracks(int groupId);
 	void setTrackGroupCollapsed(int groupId, bool collapsed);
 	void setTrackGroupName(int groupId, const QString& name);

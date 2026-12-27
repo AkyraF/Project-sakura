@@ -345,8 +345,8 @@ void TrackOperationsWidget::updateMenu()
 		toMenu->addSeparator();
 		QAction* groupAction = toMenu->addAction(embed::getIconPixmap("add_folder"),
 				tr("Group selected tracks"), this, SLOT(groupSelectedTracks()));
-		groupAction->setEnabled(tcv->selectedTrackCount() >= 2);
-		groupAction->setToolTip(tr("Ctrl+click track names to select two or more tracks, then group them into a collapsible folder."));
+		groupAction->setEnabled(tcv->canGroupSelectedTracks());
+		groupAction->setToolTip(tr("Ctrl+click a group header and the tracks to add them to that group, or Ctrl+click two or more track names to create a new group."));
 
 		const Track* track = m_trackView->getTrack();
 		const TrackContainer::TrackGroup* group =

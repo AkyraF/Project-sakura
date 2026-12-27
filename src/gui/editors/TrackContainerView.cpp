@@ -228,12 +228,70 @@ void TrackContainerView::moveTrackView( TrackView * trackView, int indexTo )
 	// Does not need to move to itself
 	if ( indexFrom == indexTo ) { return; }
 
+	// An ungrouped track flying over a folder passes the whole group as one
+	// block instead of landing inside it (and never joins it by dragging).
+	const Track* draggedTrack = trackView->getTrack();
+	const int draggedGroup = draggedTrack != nullptr ? draggedTrack->groupId() : -1;
+	if (m_tc->type() == TrackContainer::Type::Song && draggedGroup < 0)
+	{
+		auto groupAt = [this](int i) {
+			if (i < 0 || i >= static_cast<int>(m_trackViews.size()))
+			{
+				return -1;
+			}
+			const Track* t = m_trackViews[i]->getTrack();
+			return t != nullptr ? t->groupId() : -1;
+		};
+		const int targetGroup = groupAt(indexTo);
+		if (targetGroup >= 0)
+		{
+			int first = indexTo;
+			int last = indexTo;
+			while (first > 0 && groupAt(first - 1) == targetGroup) { --first; }
+			while (last + 1 < static_cast<int>(m_trackViews.size()) &&
+					groupAt(last + 1) == targetGroup)
+			{
+				++last;
+			}
+			// Moving down: land after the block. Moving up: land before it.
+			indexTo = indexFrom < indexTo ? last : first;
+		}
+	}
+
 	PatternTrack::swapPatternTracks( trackView->getTrack(),
 			m_trackViews[indexTo]->getTrack() );
 
 	m_tc->moveTrack(trackView->getTrack(), indexTo);
 
 	realignTracks();
+}
+
+void TrackContainerView::moveTrackViewPastGroup( TrackView * trackView, int groupId, bool before )
+{
+	if (trackView == nullptr || trackView->getTrack() == nullptr)
+	{
+		return;
+	}
+	if (trackView->getTrack()->groupId() == groupId)
+	{
+		return;
+	}
+	int first = -1;
+	int last = -1;
+	for (int i = 0; i < static_cast<int>(m_trackViews.size()); ++i)
+	{
+		const Track* t = m_trackViews[i]->getTrack();
+		if (t != nullptr && t->groupId() == groupId)
+		{
+			if (first < 0) { first = i; }
+			last = i;
+		}
+	}
+	if (first < 0)
+	{
+		return;
+	}
+	moveTrackView(trackView, before ? first : last);
 }
 
 
@@ -360,14 +418,17 @@ void TrackContainerView::syncGroupViews()
 		}
 	}
 
+	bool groupSelectionChanged = false;
 	for (auto it = m_groupViews.begin(); it != m_groupViews.end(); )
 	{
 		if (!currentIds.contains(it.key()))
 		{
+			const int removedId = it.key();
 			TrackGroupView* groupView = it.value();
 			m_scrollLayout->removeWidget(groupView);
 			delete groupView;
 			it = m_groupViews.erase(it);
+			groupSelectionChanged |= m_selectedGroupIds.remove(removedId);
 		}
 		else
 		{
@@ -385,6 +446,10 @@ void TrackContainerView::syncGroupViews()
 					[groupView](const TimePos&) { groupView->updatePosition(); });
 		}
 		m_groupViews.value(group.id)->refresh();
+	}
+	if (groupSelectionChanged)
+	{
+		emit trackSelectionChanged();
 	}
 }
 
@@ -680,6 +745,27 @@ const TrackView * TrackContainerView::trackViewAt( const int _y ) const
 
 
 
+int TrackContainerView::groupIdAtY( const int _y ) const
+{
+	const int abs_y = _y + m_scrollArea->verticalScrollBar()->value();
+	for (auto it = m_groupViews.constBegin(); it != m_groupViews.constEnd(); ++it)
+	{
+		TrackGroupView* groupView = it.value();
+		if (groupView == nullptr || groupView->isHidden())
+		{
+			continue;
+		}
+		const int top = groupView->y();
+		if (abs_y >= top && abs_y < top + groupView->height())
+		{
+			return it.key();
+		}
+	}
+	return -1;
+}
+
+
+
 
 bool TrackContainerView::allowRubberband() const
 {
@@ -721,8 +807,9 @@ void TrackContainerView::setPixelsPerBar( int ppb )
 void TrackContainerView::clearAllTracks()
 {
 	m_clearingAllTracks = true;
-	const bool hadSelection = !m_selectedTrackViews.isEmpty();
+	const bool hadSelection = !m_selectedTrackViews.isEmpty() || !m_selectedGroupIds.isEmpty();
 	m_selectedTrackViews.clear();
+	m_selectedGroupIds.clear();
 	while( !m_trackViews.empty() )
 	{
 		TrackView * tv = m_trackViews.takeLast();
@@ -971,8 +1058,145 @@ void TrackContainerView::clearTrackSelection()
 
 
 
+bool TrackContainerView::isGroupSelected(int groupId) const
+{
+	return m_selectedGroupIds.contains(groupId);
+}
+
+
+
+
+int TrackContainerView::selectedGroupId() const
+{
+	return m_selectedGroupIds.size() == 1 ? *m_selectedGroupIds.constBegin() : -1;
+}
+
+
+
+
+void TrackContainerView::setGroupSelected(int groupId, bool selected)
+{
+	if (m_tc == nullptr || m_tc->trackGroup(groupId) == nullptr)
+	{
+		return;
+	}
+	const bool wasSelected = m_selectedGroupIds.contains(groupId);
+	if (wasSelected == selected)
+	{
+		return;
+	}
+	if (selected)
+	{
+		m_selectedGroupIds.insert(groupId);
+	}
+	else
+	{
+		m_selectedGroupIds.remove(groupId);
+	}
+	if (auto* groupView = m_groupViews.value(groupId, nullptr))
+	{
+		groupView->update();
+	}
+	emit trackSelectionChanged();
+}
+
+
+
+
+void TrackContainerView::toggleGroupSelection(int groupId)
+{
+	setGroupSelected(groupId, !m_selectedGroupIds.contains(groupId));
+}
+
+
+
+
+void TrackContainerView::clearGroupSelection()
+{
+	if (m_selectedGroupIds.isEmpty())
+	{
+		return;
+	}
+	const QSet<int> ids = m_selectedGroupIds;
+	m_selectedGroupIds.clear();
+	for (int id : ids)
+	{
+		if (auto* groupView = m_groupViews.value(id, nullptr))
+		{
+			groupView->update();
+		}
+	}
+	emit trackSelectionChanged();
+}
+
+
+
+
+void TrackContainerView::clearSelection()
+{
+	clearTrackSelection();
+	clearGroupSelection();
+}
+
+
+
+
+bool TrackContainerView::canGroupSelectedTracks() const
+{
+	if (m_tc == nullptr || m_tc->type() != TrackContainer::Type::Song)
+	{
+		return false;
+	}
+	if (m_selectedGroupIds.size() == 1)
+	{
+		return !m_selectedTrackViews.isEmpty();
+	}
+	if (m_selectedGroupIds.isEmpty())
+	{
+		return m_selectedTrackViews.size() >= 2;
+	}
+	return false;
+}
+
+
+
+
 void TrackContainerView::groupSelectedTracks()
 {
+	if (m_tc == nullptr || m_tc->type() != TrackContainer::Type::Song)
+	{
+		return;
+	}
+	// One folder selected plus tracks: add those tracks to that folder.
+	if (m_selectedGroupIds.size() == 1)
+	{
+		const int groupId = *m_selectedGroupIds.constBegin();
+		const QList<TrackView*> selected = selectedTrackViews();
+		if (selected.isEmpty())
+		{
+			return;
+		}
+		TrackContainer::TrackList tracks;
+		tracks.reserve(selected.size());
+		for (TrackView* tv : selected)
+		{
+			if (tv != nullptr && tv->getTrack() != nullptr)
+			{
+				tracks.push_back(tv->getTrack());
+			}
+		}
+		if (!tracks.empty() && m_tc->addTracksToGroup(tracks, groupId))
+		{
+			clearSelection();
+			realignTracks();
+		}
+		return;
+	}
+	if (!m_selectedGroupIds.isEmpty())
+	{
+		return;
+	}
+
 	const QList<TrackView*> selected = selectedTrackViews();
 	if (selected.size() < 2)
 	{
@@ -994,7 +1218,7 @@ void TrackContainerView::groupSelectedTracks()
 	const int groupId = m_tc->createTrackGroup(tracks, QString(), true);
 	if (groupId >= 0)
 	{
-		clearTrackSelection();
+		clearSelection();
 		realignTracks();
 	}
 }

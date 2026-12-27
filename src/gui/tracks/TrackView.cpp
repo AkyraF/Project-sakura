@@ -295,7 +295,7 @@ void TrackView::mousePressEvent( QMouseEvent * me )
 	}
 	if (me->button() == Qt::LeftButton && !(me->modifiers() & Qt::ControlModifier))
 	{
-		m_trackContainerView->clearTrackSelection();
+		m_trackContainerView->clearSelection();
 	}
 
 	// If previously dragged too small, restore on shift-leftclick
@@ -385,6 +385,16 @@ void TrackView::mouseMoveEvent( QMouseEvent * me )
 			else
 			{
 				m_trackContainerView->moveTrackViewDown( this );
+			}
+		}
+		else if( trackAtY == nullptr )
+		{
+			// Cursor over a group folder header: pass the whole folder block
+			// so an ungrouped track never drops inside it.
+			const int groupId = m_trackContainerView->groupIdAtY( yPos );
+			if( groupId >= 0 && m_track != nullptr && m_track->groupId() != groupId )
+			{
+				m_trackContainerView->moveTrackViewPastGroup( this, groupId, pos.y() < 0 );
 			}
 		}
 	}

@@ -175,10 +175,9 @@ void TrackLabelButton::mousePressEvent( QMouseEvent * _me )
 	}
 	else
 	{
-		if (_me->button() == Qt::LeftButton &&
-				m_trackView->trackContainerView()->selectedTrackCount() > 0)
+		if (_me->button() == Qt::LeftButton)
 		{
-			m_trackView->trackContainerView()->clearTrackSelection();
+			m_trackView->trackContainerView()->clearSelection();
 		}
 		m_buttonRect = QRect( this->mapToGlobal( pos() ), size() );
 		_me->ignore();

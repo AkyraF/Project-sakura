@@ -294,6 +294,9 @@ void TrackContainer::moveTrack(Track* track, int indexTo)
 
 	const int oldGroupId = track->m_groupId;
 	m_tracks.erase(it);
+	// indexTo is a final list position in 0..N-1; after erasing, inserting at
+	// indexTo still lands there (including the end of the list).
+	indexTo = std::clamp(indexTo, 0, static_cast<int>(m_tracks.size()));
 	m_tracks.insert(m_tracks.begin() + indexTo, track);
 
 	bool membershipChanged = false;
@@ -302,15 +305,12 @@ void TrackContainer::moveTrack(Track* track, int indexTo)
 		Track* prev = indexTo > 0 ? m_tracks[indexTo - 1] : nullptr;
 		Track* next = indexTo + 1 < static_cast<int>(m_tracks.size()) ? m_tracks[indexTo + 1] : nullptr;
 
+		// Dragging never adds a track to a group. A grouped track that is
+		// still next to its own group stays in it; everything else stays
+		// ungrouped. Groups behave as one block while dragging, so an
+		// ungrouped track cannot land between two members.
 		int newGroupId = -1;
-		if (prev != nullptr && next != nullptr && prev->m_groupId >= 0 &&
-				prev->m_groupId == next->m_groupId && trackGroup(prev->m_groupId) != nullptr)
-		{
-			// Dropped between two members of the same group: join that group so
-			// the group stays contiguous.
-			newGroupId = prev->m_groupId;
-		}
-		else if (oldGroupId >= 0 && trackGroup(oldGroupId) != nullptr &&
+		if (oldGroupId >= 0 && trackGroup(oldGroupId) != nullptr &&
 				((prev != nullptr && prev->m_groupId == oldGroupId) ||
 				 (next != nullptr && next->m_groupId == oldGroupId)))
 		{
@@ -620,6 +620,97 @@ bool TrackContainer::addTrackToGroup(Track* track, int groupId)
 	}
 	emit groupsChanged();
 	return track->m_groupId == groupId;
+}
+
+bool TrackContainer::addTracksToGroup(const TrackList& selectedTracks, int groupId)
+{
+	if (m_TrackContainerType != Type::Song || trackGroup(groupId) == nullptr)
+	{
+		return false;
+	}
+
+	// Collect the selected tracks in their current order, skipping tracks
+	// that are already in this group.
+	TrackList toAdd;
+	for (Track* track : m_tracks)
+	{
+		if (track == nullptr || track->m_groupId == groupId)
+		{
+			continue;
+		}
+		if (std::find(selectedTracks.begin(), selectedTracks.end(), track) != selectedTracks.end() &&
+				std::find(toAdd.begin(), toAdd.end(), track) == toAdd.end())
+		{
+			toAdd.push_back(track);
+		}
+	}
+	if (toAdd.empty())
+	{
+		return false;
+	}
+
+	std::vector<int> oldGroupIds;
+	for (Track* track : toAdd)
+	{
+		if (track->m_groupId >= 0 &&
+				std::find(oldGroupIds.begin(), oldGroupIds.end(), track->m_groupId) == oldGroupIds.end())
+		{
+			oldGroupIds.push_back(track->m_groupId);
+		}
+	}
+
+	// Insert right after the target group's last member, skipping the moved
+	// tracks when computing the insertion position in the remaining list.
+	int insertionAfter = -1;
+	for (int i = 0; i < static_cast<int>(m_tracks.size()); ++i)
+	{
+		if (m_tracks[i] != nullptr && m_tracks[i]->m_groupId == groupId)
+		{
+			insertionAfter = i;
+		}
+	}
+	if (insertionAfter < 0)
+	{
+		return false;
+	}
+	int insertPos = 0;
+	for (int i = 0; i <= insertionAfter; ++i)
+	{
+		if (std::find(toAdd.begin(), toAdd.end(), m_tracks[i]) == toAdd.end())
+		{
+			++insertPos;
+		}
+	}
+
+	TrackList remaining;
+	remaining.reserve(m_tracks.size() - toAdd.size());
+	for (Track* track : m_tracks)
+	{
+		if (std::find(toAdd.begin(), toAdd.end(), track) == toAdd.end())
+		{
+			remaining.push_back(track);
+		}
+	}
+	remaining.insert(remaining.begin() + insertPos, toAdd.begin(), toAdd.end());
+	m_tracks.swap(remaining);
+
+	for (Track* track : toAdd)
+	{
+		track->m_groupId = groupId;
+	}
+	for (int oldId : oldGroupIds)
+	{
+		cleanupGroup(oldId);
+	}
+	normalizeTrackGroups();
+
+	if (Engine::getSong() != nullptr)
+	{
+		Engine::getSong()->setModified();
+	}
+	emit groupsChanged();
+	emit trackMoved();
+	return true;
 }
 
 void TrackContainer::ungroupTracks(int groupId)

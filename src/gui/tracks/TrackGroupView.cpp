@@ -239,6 +239,12 @@ void TrackGroupView::paintHeader(QPainter& p, const TrackContainer::TrackGroup& 
 	}
 	p.fillRect(header, bg);
 
+	const bool selected = m_tcv->isGroupSelected(m_groupId);
+	if (selected)
+	{
+		p.fillRect(header, QColor(59, 177, 239, 38));
+	}
+
 	// Representative accent color: first member with an explicit color, or
 	// the blue brand accent.
 	QColor accent("#3bb1ef");
@@ -369,6 +375,13 @@ void TrackGroupView::paintHeader(QPainter& p, const TrackContainer::TrackGroup& 
 	// Right separator
 	p.setPen(QColor("#273a4c"));
 	p.drawLine(headWidth - 1, 0, headWidth - 1, height());
+
+	if (selected)
+	{
+		p.setPen(QPen(QColor("#69cdfa"), 2));
+		p.setBrush(Qt::NoBrush);
+		p.drawRect(header.adjusted(1, 1, -2, -2));
+	}
 }
 
 
@@ -614,9 +627,20 @@ void TrackGroupView::paintCollapsedPreview(QPainter& p, const QRect& contentRect
 
 void TrackGroupView::mousePressEvent(QMouseEvent* me)
 {
-	if (me->button() == Qt::LeftButton && !(me->modifiers() & Qt::ControlModifier))
+	const bool ctrl = me->modifiers() & Qt::ControlModifier;
+	if (me->button() == Qt::LeftButton && ctrl && headerRect().contains(me->pos()))
 	{
-		m_tcv->clearTrackSelection();
+		// Ctrl+click selects the folder itself so tracks selected afterwards
+		// can be added to this group with "Group selected tracks".
+		m_tcv->toggleGroupSelection(m_groupId);
+		m_headerPressed = false;
+		update();
+		me->accept();
+		return;
+	}
+	if (me->button() == Qt::LeftButton && !ctrl)
+	{
+		m_tcv->clearSelection();
 	}
 	if (me->button() == Qt::LeftButton && headerRect().contains(me->pos()))
 	{

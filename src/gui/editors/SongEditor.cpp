@@ -1053,14 +1053,20 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 
 	m_groupSelectedTracksAction = new QAction(embed::getIconPixmap("add_folder"),
 			tr("Group selected tracks"), this);
-	m_groupSelectedTracksAction->setToolTip(tr("Group the selected tracks into a collapsible folder.\nCtrl+click track names to select two or more tracks."));
+	m_groupSelectedTracksAction->setToolTip(tr("Group the selected tracks into a collapsible folder, or Ctrl+click a group header and the tracks to add to that group."));
 	m_groupSelectedTracksAction->setEnabled(false);
 	connect(m_groupSelectedTracksAction, &QAction::triggered,
 			m_editor, &TrackContainerView::groupSelectedTracks);
 	connect(m_editor, &TrackContainerView::trackSelectionChanged, this, [this]() {
 		const int count = m_editor->selectedTrackCount();
-		m_groupSelectedTracksAction->setEnabled(count >= 2);
-		if (count >= 2)
+		const int groupCount = m_editor->selectedGroupCount();
+		m_groupSelectedTracksAction->setEnabled(m_editor->canGroupSelectedTracks());
+		if (groupCount == 1 && count >= 1)
+		{
+			m_groupSelectedTracksAction->setToolTip(
+					tr("Add the %1 selected track(s) to the selected folder.").arg(count));
+		}
+		else if (groupCount == 0 && count >= 2)
 		{
 			m_groupSelectedTracksAction->setToolTip(
 					tr("Group the %1 selected tracks into a collapsible folder.").arg(count));
@@ -1068,7 +1074,7 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 		else
 		{
 			m_groupSelectedTracksAction->setToolTip(
-					tr("Group the selected tracks into a collapsible folder.\nCtrl+click track names to select two or more tracks."));
+					tr("Group the selected tracks into a collapsible folder, or Ctrl+click a group header and the tracks to add to that group."));
 		}
 	});
 

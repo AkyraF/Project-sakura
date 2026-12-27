@@ -105,6 +105,7 @@ public:
 	void setPixelsPerBar( int ppb );
 
 	const TrackView * trackViewAt( const int _y ) const;
+	int groupIdAtY( const int _y ) const;
 
 	virtual bool allowRubberband() const;
 	virtual bool knifeMode() const;
@@ -151,9 +152,24 @@ public:
 	void toggleTrackSelection(TrackView* tv);
 	void clearTrackSelection();
 
+	// Group selection (Ctrl+click a group header) for adding selected tracks
+	// to that existing group.
+	bool isGroupSelected(int groupId) const;
+	int selectedGroupCount() const
+	{
+		return m_selectedGroupIds.size();
+	}
+	int selectedGroupId() const;
+	void setGroupSelected(int groupId, bool selected);
+	void toggleGroupSelection(int groupId);
+	void clearGroupSelection();
+	void clearSelection();
+	bool canGroupSelectedTracks() const;
+
 	void moveTrackView( TrackView * trackView, int indexTo );
 	void moveTrackViewUp( TrackView * trackView );
 	void moveTrackViewDown( TrackView * trackView );
+	void moveTrackViewPastGroup( TrackView * trackView, int groupId, bool before );
 	void scrollToTrackView( TrackView * _tv );
 
 	// -- for usage by trackView only ---------------
@@ -235,6 +251,7 @@ private:
 
 	QMap<int, TrackGroupView*> m_groupViews;
 	QSet<TrackView*> m_selectedTrackViews;
+	QSet<int> m_selectedGroupIds;
 	QSet<const Track*> m_watchedTracks;
 	bool m_clearingAllTracks = false;
 
