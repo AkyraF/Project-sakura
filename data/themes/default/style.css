@@ -153,6 +153,13 @@ QPushButton:disabled {
 	background-color: #131f2b;
 }
 
+/* Compact buttons inside effect chain cards (e.g. "Controls") */
+lmms--gui--EffectView QPushButton {
+	padding: 0px 2px;
+	font-size: 10px;
+	border-radius: 4px;
+}
+
 /* ---------- Item views ---------- */
 
 QAbstractItemView {
