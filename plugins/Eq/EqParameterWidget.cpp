@@ -28,7 +28,6 @@
 
 #include <QGraphicsScene>
 #include <QGraphicsView>
-#include <QOpenGLWidget>
 #include <QWidget>
 
 #include "AutomatableModel.h"
@@ -59,8 +58,6 @@ EqParameterWidget::EqParameterWidget( QWidget *parent, EqControls * controls ) :
 	view->setStyleSheet( "border-style: none; background: transparent;" );
 	view->setHorizontalScrollBarPolicy( Qt::ScrollBarAlwaysOff );
 	view->setVerticalScrollBarPolicy( Qt::ScrollBarAlwaysOff );
-	// GPU-composited viewport (smooth graph updates)
-	view->setViewport( new QOpenGLWidget );
 	view->setScene( scene );
 
 	//adds the handles
