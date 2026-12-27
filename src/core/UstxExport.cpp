@@ -56,6 +56,9 @@ namespace
 {
 
 constexpr double kUstxTicksPerQuarter = 480.0;
+// LMMS always stores 48 ticks per quarter note (192 per 4/4 bar),
+// independent of time signature; 480 / 48 = exact 10x conversion.
+constexpr double kLmmsTicksPerQuarter = 48.0;
 constexpr const char* kUstxVersion = "0.9.1";
 
 struct InstrumentSettings
@@ -676,16 +679,7 @@ bool exportUstx(Song& song, const QString& fileName, QString* errorMessage)
 {
 	std::vector<UstxTrackData> tracks;
 
-	int tpq = 48;
-	if (auto* playPos = &song.getPlayPos())
-	{
-		const int beatTicks = playPos->ticksPerBeat(song.getTimeSigModel());
-		if (beatTicks > 0)
-		{
-			tpq = beatTicks;
-		}
-	}
-	const double tickScale = kUstxTicksPerQuarter / tpq;
+	const double tickScale = kUstxTicksPerQuarter / kLmmsTicksPerQuarter;
 	auto toUstxTick = [tickScale](int lmmsTick) {
 		return static_cast<int>(std::lround(lmmsTick * tickScale));
 	};
@@ -744,7 +738,8 @@ bool exportUstx(Song& song, const QString& fileName, QString* errorMessage)
 				continue;
 			}
 			UstxPartData part;
-			const int clipStart = midiClip->startPosition().getTicks();
+			const int clipStart = midiClip->startPosition().getTicks() +
+					midiClip->startTimeOffset().getTicks();
 			const int clipLength = std::max(1, midiClip->length().getTicks());
 			const int clipEnd = clipStart + clipLength;
 			part.position = toUstxTick(clipStart);

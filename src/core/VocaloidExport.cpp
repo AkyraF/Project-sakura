@@ -56,6 +56,9 @@ namespace
 {
 
 constexpr int kVsqxTicksPerQuarter = 480;
+// LMMS always stores 48 ticks per quarter note (192 per 4/4 bar),
+// independent of time signature; 480 / 48 = exact 10x conversion.
+constexpr double kLmmsTicksPerQuarter = 48.0;
 constexpr int kVsqxPreMeasure = 1;
 
 struct InstrumentSettings
@@ -507,16 +510,7 @@ bool exportVsqx(Song& song, const QString& fileName, QString* errorMessage)
 	if (meter.numeratorModel().value() > 0) { beatsPerBar = meter.numeratorModel().value(); }
 	if (meter.denominatorModel().value() > 0) { beatUnit = meter.denominatorModel().value(); }
 
-	int tpq = 48;
-	if (auto* playPos = &song.getPlayPos())
-	{
-		const int beatTicks = playPos->ticksPerBeat(song.getTimeSigModel());
-		if (beatTicks > 0)
-		{
-			tpq = beatTicks;
-		}
-	}
-	const double tickScale = static_cast<double>(kVsqxTicksPerQuarter) / tpq;
+	const double tickScale = static_cast<double>(kVsqxTicksPerQuarter) / kLmmsTicksPerQuarter;
 	auto toVsqxTick = [tickScale](int lmmsTick) {
 		return static_cast<int>(std::lround(lmmsTick * tickScale));
 	};
@@ -571,7 +565,8 @@ bool exportVsqx(Song& song, const QString& fileName, QString* errorMessage)
 				continue;
 			}
 			VsPartData part;
-			const int clipStart = midiClip->startPosition().getTicks();
+			const int clipStart = midiClip->startPosition().getTicks() +
+					midiClip->startTimeOffset().getTicks();
 			const int clipLength = std::max(1, midiClip->length().getTicks());
 			const int clipEnd = clipStart + clipLength;
 			const int partLengthTicks = std::max(1, toVsqxTick(clipLength));
