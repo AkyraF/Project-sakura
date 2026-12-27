@@ -24,6 +24,8 @@
 #define LMMS_GUI_TRACK_GROUP_VIEW_H
 
 #include <QList>
+#include <QMetaObject>
+#include <QVector>
 #include <QWidget>
 
 #include "TrackContainer.h"
@@ -35,6 +37,7 @@ class QPainter;
 namespace lmms::gui
 {
 
+class LcdSpinBox;
 class TrackContainerView;
 
 // A single custom painted row representing a track folder/group. When the
@@ -78,10 +81,20 @@ private:
 			const QList<Track*>& members, int headWidth);
 	void paintCollapsedPreview(QPainter& p, const QRect& contentRect,
 			const QList<Track*>& members, const TrackContainer::TrackGroup& group);
+	void syncMixerChannelFromMembers();
+	void applyMixerChannelToMembers();
+	void updateMixerChannelBoxGeometry();
 
 	TrackContainerView* m_tcv;
 	TrackContainer* m_tc;
 	int m_groupId;
+	// Editable mixer channel shared by the group's member tracks. Editing it
+	// applies the value to every member track that has a mixer channel.
+	IntModel m_mixerChannelModel;
+	LcdSpinBox* m_mixerChannelBox = nullptr;
+	bool m_syncingMixerChannel = false;
+	bool m_applyingMixerChannel = false;
+	QVector<QMetaObject::Connection> m_memberMixerConnections;
 	int m_lastPositionTicks = -1;
 	bool m_headerPressed = false;
 	QPoint m_pressPos;

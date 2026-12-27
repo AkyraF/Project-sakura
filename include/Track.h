@@ -202,6 +202,13 @@ public:
 	
 	BoolModel* getMutedModel();
 
+	// Mixer channel assignment for tracks that can be routed to a mixer
+	// channel (Instrument/Sample tracks). Default: none.
+	virtual IntModel* mixerChannelModel()
+	{
+		return nullptr;
+	}
+
 	int groupId() const
 	{
 		return m_groupId;

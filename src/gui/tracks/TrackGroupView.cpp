@@ -37,7 +37,11 @@
 #include "Clip.h"
 #include "ConfigManager.h"
 #include "embed.h"
+#include "Engine.h"
+#include "LcdSpinBox.h"
 #include "MidiClip.h"
+#include "Mixer.h"
+#include "Song.h"
 #include "TimePos.h"
 #include "Track.h"
 #include "TrackContainerView.h"
@@ -85,7 +89,8 @@ TrackGroupView::TrackGroupView(TrackContainerView* tcv, int groupId) :
 	QWidget(tcv->contentWidget()->widget()),
 	m_tcv(tcv),
 	m_tc(tcv->model()),
-	m_groupId(groupId)
+	m_groupId(groupId),
+	m_mixerChannelModel(0, 0, 0, nullptr, tr("Mixer channel"), true)
 {
 	setObjectName(QStringLiteral("TrackGroupView"));
 	setAttribute(Qt::WA_OpaquePaintEvent, true);
@@ -94,6 +99,22 @@ TrackGroupView::TrackGroupView(TrackContainerView* tcv, int groupId) :
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 	setFixedHeight(CollapsedHeight);
 	setCursor(Qt::ArrowCursor);
+
+	// Proxy model shown by the group's mixer-channel LCD box. Editing it
+	// forwards the value to every member track. The proxy itself does not
+	// hold project state, so it never creates standalone undo steps.
+	m_mixerChannelModel.setJournalling(false);
+	if (Engine::mixer() != nullptr)
+	{
+		m_mixerChannelModel.setRange(0, std::max(0, Engine::mixer()->numChannels() - 1), 1);
+	}
+	m_mixerChannelBox = new LcdSpinBox(2, this, tr("Mixer channel"));
+	m_mixerChannelBox->setModel(&m_mixerChannelModel);
+	m_mixerChannelBox->setToolTip(tr("Mixer channel for all tracks in this group"));
+	m_mixerChannelBox->show();
+	connect(&m_mixerChannelModel, &IntModel::dataChanged, this, [this]() {
+		applyMixerChannelToMembers();
+	});
 }
 
 
@@ -120,11 +141,151 @@ void TrackGroupView::refresh()
 	}
 	m_collapsedCache = collapsed;
 	m_previewCacheDirty = true;
+
+	// Watch each member track's mixer-channel model so the group box shows
+	// the shared value (or updates when a member is changed individually).
+	for (const QMetaObject::Connection& connection : m_memberMixerConnections)
+	{
+		disconnect(connection);
+	}
+	m_memberMixerConnections.clear();
+	for (Track* track : m_tc->tracks())
+	{
+		if (track == nullptr || track->groupId() != m_groupId)
+		{
+			continue;
+		}
+		if (IntModel* channelModel = track->mixerChannelModel())
+		{
+			m_memberMixerConnections.append(connect(channelModel, &Model::dataChanged,
+					this, [this]() { syncMixerChannelFromMembers(); }));
+		}
+	}
+	syncMixerChannelFromMembers();
+	updateMixerChannelBoxGeometry();
 	setToolTip(tr("%1 — %2 tracks\nClick the header to %3, right-click for options.")
 			.arg(group->name)
 			.arg(count)
 			.arg(collapsed ? tr("expand") : tr("collapse")));
 	update();
+}
+
+
+void TrackGroupView::syncMixerChannelFromMembers()
+{
+	if (m_mixerChannelBox == nullptr)
+	{
+		return;
+	}
+	bool any = false;
+	bool mixed = false;
+	int firstValue = 0;
+	int channelCount = 0;
+	for (Track* track : m_tc->tracks())
+	{
+		if (track == nullptr || track->groupId() != m_groupId)
+		{
+			continue;
+		}
+		IntModel* channelModel = track->mixerChannelModel();
+		if (channelModel == nullptr)
+		{
+			continue;
+		}
+		++channelCount;
+		if (!any)
+		{
+			firstValue = channelModel->value();
+			any = true;
+		}
+		else if (channelModel->value() != firstValue)
+		{
+			mixed = true;
+		}
+	}
+	if (Engine::mixer() != nullptr)
+	{
+		const int maxChannel = std::max(0, Engine::mixer()->numChannels() - 1);
+		if (m_mixerChannelModel.maxValue() != maxChannel)
+		{
+			m_mixerChannelModel.setRange(0, maxChannel, 1);
+		}
+	}
+	m_syncingMixerChannel = true;
+	if (any && m_mixerChannelModel.value() != firstValue)
+	{
+		m_mixerChannelModel.setValue(firstValue);
+	}
+	m_syncingMixerChannel = false;
+	m_mixerChannelBox->setEnabled(channelCount > 0);
+	if (channelCount == 0)
+	{
+		m_mixerChannelBox->setToolTip(tr("This group has no tracks with a mixer channel."));
+	}
+	else if (mixed)
+	{
+		m_mixerChannelBox->setToolTip(tr("The tracks in this group use different mixer channels "
+				"(showing channel %1). Set a value to assign all %2 tracks to the same mixer channel.")
+				.arg(firstValue).arg(channelCount));
+	}
+	else
+	{
+		m_mixerChannelBox->setToolTip(tr("Mixer channel for all %1 tracks in this group. "
+				"Click, drag or double-click to edit.").arg(channelCount));
+	}
+	m_mixerChannelBox->update();
+}
+
+
+void TrackGroupView::applyMixerChannelToMembers()
+{
+	if (m_syncingMixerChannel || m_applyingMixerChannel)
+	{
+		return;
+	}
+	m_applyingMixerChannel = true;
+	const int channel = m_mixerChannelModel.value();
+	bool changed = false;
+	for (Track* track : m_tc->tracks())
+	{
+		if (track == nullptr || track->groupId() != m_groupId)
+		{
+			continue;
+		}
+		IntModel* channelModel = track->mixerChannelModel();
+		if (channelModel == nullptr || channelModel->value() == channel)
+		{
+			continue;
+		}
+		// Keep the group edit atomic: suppress the member model's own
+		// per-change journal spam while routing it to the new channel.
+		const bool wasJournalling = channelModel->testAndSetJournalling(false);
+		channelModel->setValue(channel);
+		channelModel->setJournalling(wasJournalling);
+		changed = true;
+	}
+	if (changed && Engine::getSong() != nullptr)
+	{
+		Engine::getSong()->setModified();
+	}
+	m_applyingMixerChannel = false;
+	syncMixerChannelFromMembers();
+}
+
+
+void TrackGroupView::updateMixerChannelBoxGeometry()
+{
+	if (m_mixerChannelBox == nullptr)
+	{
+		return;
+	}
+	const bool compact = ConfigManager::inst()->value("ui", "compacttrackbuttons").toInt() == 1;
+	const int boxX = TRACK_OP_WIDTH + (compact ? 32 : 160);
+	const int boxW = std::max(36, m_mixerChannelBox->width());
+	const int boxH = m_mixerChannelBox->height();
+	const int boxY = m_collapsedCache ? 5 : std::max(0, (height() - boxH) / 2);
+	m_mixerChannelBox->setGeometry(boxX, boxY, boxW, boxH);
+	m_mixerChannelBox->raise();
 }
 
 
@@ -289,7 +450,10 @@ void TrackGroupView::paintHeader(QPainter& p, const TrackContainer::TrackGroup& 
 	}
 
 	const int textX = 56;
-	const int textWidth = std::max(10, headWidth - textX - 10);
+	const int boxX = (m_mixerChannelBox != nullptr && m_mixerChannelBox->isVisible())
+			? m_mixerChannelBox->x() : headWidth;
+	const int textRightLimit = std::min(headWidth - 10, boxX - 8);
+	const int textWidth = std::max(10, textRightLimit - textX);
 	const QString countText = members.size() == 1
 			? tr("1 track")
 			: tr("%1 tracks").arg(members.size());
@@ -326,7 +490,7 @@ void TrackGroupView::paintHeader(QPainter& p, const TrackContainer::TrackGroup& 
 		}
 		p.setFont(subFont);
 		p.setPen(QColor("#8fb4d0"));
-		const QString subtitle = tr("%1 · double-click or click to expand").arg(countText);
+		const QString subtitle = tr("%1 · click to expand").arg(countText);
 		p.drawText(QRect(textX, 31, textWidth, 16), Qt::AlignLeft | Qt::AlignVCenter,
 				QFontMetrics(subFont).elidedText(subtitle, Qt::ElideRight, textWidth));
 
