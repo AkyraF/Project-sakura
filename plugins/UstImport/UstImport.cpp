@@ -114,16 +114,29 @@ QString decodeText(const QByteArray& bytes)
 
 double lmmsTicksPerUstTick()
 {
-	auto* song = Engine::getSong();
-	if (!song)
-		return 48.0 / kUstTicksPerQuarter;
-	const int tpq = song->getPlayPos().ticksPerBeat(song->getTimeSigModel());
-	return tpq > 0 ? tpq / kUstTicksPerQuarter : 48.0 / kUstTicksPerQuarter;
+	// LMMS always has 48 ticks per quarter note (192 per 4/4 bar),
+	// independent of time signature. OpenUtau/UTAU use 480 per quarter.
+	return 48.0 / kUstTicksPerQuarter;
 }
 
 int toLmmsTick(double ustTick, double scale)
 {
 	return (int)std::lround(ustTick * scale);
+}
+
+// Convert an absolute source-time range to LMMS ticks by rounding both
+// boundaries. Rounding start and duration separately (or truncating) makes
+// adjacent fine-grid notes overlap or leave gaps once two source ticks map
+// to one LMMS tick.
+void ustRangeToLmmsTicks(double ustPos, double ustDur, double scale,
+		int& startTick, int& durTicks)
+{
+	const int start = toLmmsTick(ustPos, scale);
+	int end = toLmmsTick(ustPos + std::max(0.0, ustDur), scale);
+	if (end <= start)
+		end = start + 1;
+	startTick = start;
+	durTicks = end - start;
 }
 
 // Directories that may contain a "Singers" folder, for resolving a
@@ -765,8 +778,16 @@ bool UstImport::importUstx(TrackContainer* tc, const QString& path)
 			{
 				const double ustPos = yamlDouble(noteNode, "position");
 				const double ustDur = yamlDouble(noteNode, "duration", 480);
-				const int pos = toLmmsTick(ustPos, scale);
-				const int dur = std::max(1, toLmmsTick(ustDur, scale));
+				int pos = 0;
+				int dur = 0;
+				{
+					const int absStart = toLmmsTick(partPosUst + ustPos, scale);
+					int absEnd = toLmmsTick(partPosUst + ustPos + std::max(0.0, ustDur), scale);
+					if (absEnd <= absStart)
+						absEnd = absStart + 1;
+					pos = absStart - partPos;
+					dur = absEnd - absStart;
+				}
 				const int tone = yamlInt(noteNode, "tone", 60);
 				const double tuningCents = yamlDouble(noteNode, "tuning");
 				Note note(TimePos(dur), TimePos(pos), tone, 100, 0);
@@ -1103,8 +1124,11 @@ bool UstImport::importUst(TrackContainer* tc, const QString& path)
 			lyric = QLatin1Char('[') + lyric.mid(1) + QLatin1Char(']'); // !hint form
 
 		const int vol = rn.velocity >= 0 ? std::clamp(rn.velocity, 0, 200) : 100;
-		Note note(TimePos(std::max(1, toLmmsTick(rn.dur, scale))),
-				TimePos(toLmmsTick(rn.pos, scale)), rn.tone, vol, 0);
+		int notePos = 0;
+		int noteDur = 0;
+		ustRangeToLmmsTicks(rn.pos, rn.dur, scale, notePos, noteDur);
+		Note note(TimePos(noteDur),
+				TimePos(notePos), rn.tone, vol, 0);
 		if (!lyric.isEmpty())
 			note.setLyric(lyric);
 		if (rn.velocity >= 0)
