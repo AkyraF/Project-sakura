@@ -76,6 +76,16 @@ namespace
 {
 
 constexpr int kMidiTicksPerBeat = 128;
+// LMMS positions are in 192-ticks-per-4/4-bar units (48 ticks per quarter
+// note), while the MIDI file header declares 128 ticks per quarter note.
+// Raw LMMS ticks written as MIDI ticks play back 8/3x too fast.
+constexpr double kLmmsTicksPerQuarter = 48.0;
+constexpr double kMidiTicksPerLmmsTick = kMidiTicksPerBeat / kLmmsTicksPerQuarter;
+
+int lmmsTicksToMidi(int ticks)
+{
+	return static_cast<int>(std::lround(ticks * kMidiTicksPerLmmsTick));
+}
 
 struct ExportNote
 {
@@ -303,8 +313,9 @@ QByteArray buildTrackChunk(const ExportTrack& track, int channel, bool includeMe
 
 	for (const auto& note : track.notes)
 	{
-		const int startTick = std::max(0, note.time);
-		const int endTick = startTick + std::max(1, note.duration);
+		const int startTick = std::max(0, lmmsTicksToMidi(note.time));
+		const int endTick = std::max(startTick + 1,
+				lmmsTicksToMidi(note.time + std::max(1, note.duration)));
 		const uint8_t pitch = static_cast<uint8_t>(std::clamp(note.pitch, 0, 127));
 		const uint8_t velocity = static_cast<uint8_t>(std::clamp(note.velocity, 1, 127));
 
@@ -438,7 +449,9 @@ bool MidiExport::tryExport(const TrackContainer::TrackList &tracks,
 		{
 			if (n.nodeName() == "midiclip")
 			{
-				const int baseTime = n.toElement().attribute("pos", "0").toInt();
+				const QDomElement clip = n.toElement();
+				const int baseTime = clip.attribute("pos", "0").toInt() +
+						clip.attribute("off", "0").toInt();
 				appendMidiClipNotes(notes, n, basePitch, baseVolume, baseTime);
 			}
 		}
