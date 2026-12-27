@@ -29,7 +29,6 @@
 #include <QMessageBox>
 #include <QProgressDialog>
 
-#include <cmath>
 #include <sstream>
 #include <unordered_map>
 
@@ -307,20 +306,14 @@ bool MidiImport::readSMF(TrackContainer* tc)
 	// TODO: adjust these to Time.Sig changes
 	double beatsPerBar = 4;
 	double ticksPerBeat = DefaultTicksPerBar / beatsPerBar;
-	// portsmf beat positions are quarter notes; LMMS uses 48 ticks per
-	// quarter. Round to the nearest tick instead of truncating so MIDI
-	// files (including our 192-PPQ exports) keep exact note timing.
-	const auto beatToTick = [ticksPerBeat](double beat) {
-		return static_cast<tick_t>(std::llround(beat * ticksPerBeat));
-	};
 
 	// Time-sig changes
 	Alg_time_sigs* timeSigs = &seq->time_sig;
 	for (int s = 0; s < timeSigs->length(); ++s)
 	{
 		Alg_time_sig timeSig = (*timeSigs)[s];
-		timeSigNumeratorPat->putValue(TimePos(beatToTick(timeSig.beat)), timeSig.num);
-		timeSigDenominatorPat->putValue(TimePos(beatToTick(timeSig.beat)), timeSig.den);
+		timeSigNumeratorPat->putValue(timeSig.beat * ticksPerBeat, timeSig.num);
+		timeSigDenominatorPat->putValue(timeSig.beat * ticksPerBeat, timeSig.den);
 	}
 	// manually call otherwise the pattern shows being 1 bar
 	timeSigNumeratorPat->updateLength();
@@ -343,12 +336,12 @@ bool MidiImport::readSMF(TrackContainer* tc)
 		{
 			Alg_beat_ptr b = &(beats[i]);
 			double tempo = (beats[i + 1].beat - b->beat) / (beats[i + 1].time - beats[i].time);
-			tap->putValue(TimePos(beatToTick(b->beat)), tempo * 60.0);
+			tap->putValue(b->beat * ticksPerBeat, tempo * 60.0);
 		}
 		if (timeMap->last_tempo_flag)
 		{
 			Alg_beat_ptr b = &beats[beats.len - 1];
-			tap->putValue(TimePos(beatToTick(b->beat)), timeMap->last_tempo * 60.0);
+			tap->putValue(b->beat * ticksPerBeat, timeMap->last_tempo * 60.0);
 		}
 	}
 
@@ -416,10 +409,10 @@ bool MidiImport::readSMF(TrackContainer* tc)
 				// To be safe, put the notes from different channels on separate tracks so that no information is lost
 				smfMidiChannel* ch = chs[evt->chan + 16 * t].create(tc, trackName);
 				auto noteEvt = dynamic_cast<Alg_note_ptr>(evt);
-				tick_t ticks = std::max<tick_t>(1, beatToTick(noteEvt->get_duration()));
+				tick_t ticks = noteEvt->get_duration() * ticksPerBeat;
 				Note n(
-					TimePos(ticks),
-					TimePos(beatToTick(noteEvt->get_start_time())),
+					ticks < 1 ? 1 : ticks,
+					noteEvt->get_start_time() * ticksPerBeat,
 					noteEvt->get_identifier(),
 					// Map from MIDI velocity to LMMS volume
 					noteEvt->get_loud() * (200.f / 127.f)
@@ -430,7 +423,7 @@ bool MidiImport::readSMF(TrackContainer* tc)
 			{
 				smfMidiChannel* ch = chs[evt->chan + 16 * t].create(tc, trackName);
 
-				TimePos time(beatToTick(evt->time));
+				double time = evt->time*ticksPerBeat;
 				QString update(evt->get_attribute());
 
 				if (update == "programi")
