@@ -522,6 +522,9 @@ PianoRoll::PianoRoll() :
 		m_lyricEditTargets.clear();
 		if (!m_midiClip || targets.isEmpty())
 			return;
+		if (text == m_lyricEditBaseline.trimmed())
+			return;
+		m_lyricEditBaseline = text;
 		const NoteVector& notes = m_midiClip->notes();
 		auto isLiveNote = [&notes](const Note* n) {
 			return n != nullptr &&
@@ -6988,6 +6991,7 @@ void PianoRoll::updateLyricStrip()
 			}
 		}
 	}
+	m_lyricEditBaseline = desired;
 	if (m_lyricEdit->text() != desired)
 		m_lyricEdit->setText(desired);
 }

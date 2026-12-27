@@ -591,6 +591,7 @@ private:
 	// notes, and only when the user actually changed the text.
 	QVector<Note*> m_lyricEditTargets;
 	bool m_lyricEditDirty = false;
+	QString m_lyricEditBaseline; // text shown when the edit began
 	QLabel * m_durationLabel = nullptr;
 	QWidget * m_utauPanel = nullptr;
 	QComboBox * m_noteColorCombo = nullptr;
