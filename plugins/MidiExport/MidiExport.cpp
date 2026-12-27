@@ -75,16 +75,18 @@ Plugin::Descriptor PLUGIN_EXPORT midiexport_plugin_descriptor =
 namespace
 {
 
-constexpr int kMidiTicksPerBeat = 128;
+constexpr int kMidiTicksPerBeat = 192;
 // LMMS positions are in 192-ticks-per-4/4-bar units (48 ticks per quarter
-// note), while the MIDI file header declares 128 ticks per quarter note.
-// Raw LMMS ticks written as MIDI ticks play back 8/3x too fast.
-constexpr double kLmmsTicksPerQuarter = 48.0;
-constexpr double kMidiTicksPerLmmsTick = kMidiTicksPerBeat / kLmmsTicksPerQuarter;
+// note). MIDI notes have no absolute time: their positions are counted in
+// ticks whose length comes from this header's ticks-per-quarter division.
+// Using 192 PPQ (4x LMMS ticks) maps every LMMS tick and duration to an
+// exact integer MIDI tick with no rounding.
+constexpr int kLmmsTicksPerQuarter = 48;
+constexpr int kMidiTicksPerLmmsTick = kMidiTicksPerBeat / kLmmsTicksPerQuarter;
 
 int lmmsTicksToMidi(int ticks)
 {
-	return static_cast<int>(std::lround(ticks * kMidiTicksPerLmmsTick));
+	return ticks * kMidiTicksPerLmmsTick;
 }
 
 struct ExportNote
