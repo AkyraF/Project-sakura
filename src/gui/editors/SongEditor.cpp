@@ -83,6 +83,33 @@ constexpr std::array PROPORTIONAL_SNAP_SIZES{64.f, 32.f, 16.f, 8.f, 4.f, 2.f, 1.
 
 
 
+class SongPortraitOverlay : public QWidget
+{
+public:
+	explicit SongPortraitOverlay(SongEditor* editor) : QWidget(editor), m_editor(editor)
+	{
+		setAttribute(Qt::WA_TransparentForMouseEvents, true);
+		setAttribute(Qt::WA_NoSystemBackground, true);
+		setAttribute(Qt::WA_TranslucentBackground, true);
+		setFocusPolicy(Qt::NoFocus);
+	}
+
+protected:
+	void paintEvent(QPaintEvent*) override
+	{
+		if (m_editor == nullptr)
+		{
+			return;
+		}
+		QPainter p(this);
+		m_editor->paintTrackRollPortrait(p);
+	}
+
+private:
+	SongEditor* m_editor;
+};
+
+
 SongEditor::SongEditor( Song * song ) :
 	TrackContainerView( song ),
 	m_song( song ),
@@ -282,10 +309,6 @@ SongEditor::SongEditor( Song * song ) :
 			this, SLOT(updateScrollBar(int)));
 	connect(m_leftRightScroll, SIGNAL(valueChanged(int)),this, SLOT(updateRubberband()));
 	connect(contentWidget()->verticalScrollBar(), SIGNAL(valueChanged(int)),this, SLOT(updateRubberband()));
-	// The portrait background is anchored to the track-roll viewport, so rows
-	// have to repaint when they scroll vertically under it.
-	connect(contentWidget()->verticalScrollBar(), &QScrollBar::valueChanged,
-			this, [this]() { repaintPortraitRows(); });
 	connect(m_timeLine, SIGNAL(selectionFinished()), this, SLOT(stopSelectRegion()));
 
 
@@ -315,6 +338,18 @@ SongEditor::SongEditor( Song * song ) :
 	}
 	m_snappingModel->setInitValue(ConfigManager::inst()->value("ui", "songeditorsnap", QString::number(m_snappingModel->findText( "1/4 Bar" ))).toInt());
 
+	m_portraitOverlay = new SongPortraitOverlay(this);
+	m_portraitOverlay->hide();
+	contentWidget()->installEventFilter(this);
+	contentWidget()->viewport()->installEventFilter(this);
+	QTimer::singleShot(0, this, [this]() {
+		updatePortraitOverlayGeometry();
+		if (m_portraitOverlay != nullptr)
+		{
+			m_portraitOverlay->show();
+		}
+	});
+
 	setFocusPolicy( Qt::StrongFocus );
 	setFocus();
 }
@@ -326,27 +361,14 @@ SongEditor::~SongEditor()
 }
 
 
-void SongEditor::repaintPortraitRows()
-{
-	if (m_portraitSource.isNull())
-	{
-		return;
-	}
-	for (TrackView* tv : trackViews())
-	{
-		if (tv != nullptr && tv->getTrackContentWidget() != nullptr)
-		{
-			tv->getTrackContentWidget()->update();
-		}
-	}
-}
-
-
 void SongEditor::invalidatePortrait()
 {
 	m_portraitScaled = QPixmap();
 	m_portraitScaledTargetH = -1;
-	repaintPortraitRows();
+	if (m_portraitOverlay != nullptr)
+	{
+		m_portraitOverlay->update();
+	}
 }
 
 
@@ -431,9 +453,9 @@ void SongEditor::setPortraitTrack(InstrumentTrack* track)
 }
 
 
-void SongEditor::drawTrackRollPortrait(QPainter& p, const TrackContentWidget* tcw) const
+void SongEditor::updatePortraitOverlayGeometry()
 {
-	if (m_portraitSource.isNull() || m_portraitOpacity <= 0.0 || tcw == nullptr)
+	if (m_portraitOverlay == nullptr)
 	{
 		return;
 	}
@@ -442,8 +464,37 @@ void SongEditor::drawTrackRollPortrait(QPainter& p, const TrackContentWidget* tc
 	{
 		return;
 	}
-	const int viewH = viewport->height();
-	if (viewH <= 4)
+	const QRect r(viewport->mapTo(this, QPoint(0, 0)), viewport->size());
+	if (m_portraitOverlay->geometry() != r)
+	{
+		m_portraitOverlay->setGeometry(r);
+	}
+	m_portraitOverlay->raise();
+}
+
+
+bool SongEditor::eventFilter(QObject* watched, QEvent* event)
+{
+	QWidget* viewport = contentWidget() != nullptr ? contentWidget()->viewport() : nullptr;
+	if ((watched == viewport || watched == contentWidget()) &&
+			(event->type() == QEvent::Resize || event->type() == QEvent::Move ||
+			 event->type() == QEvent::Show))
+	{
+		updatePortraitOverlayGeometry();
+	}
+	return TrackContainerView::eventFilter(watched, event);
+}
+
+
+void SongEditor::paintTrackRollPortrait(QPainter& p) const
+{
+	if (m_portraitSource.isNull() || m_portraitOpacity <= 0.0 || m_portraitOverlay == nullptr)
+	{
+		return;
+	}
+	const int viewW = m_portraitOverlay->width();
+	const int viewH = m_portraitOverlay->height();
+	if (viewW <= 4 || viewH <= 4)
 	{
 		return;
 	}
@@ -468,20 +519,13 @@ void SongEditor::drawTrackRollPortrait(QPainter& p, const TrackContentWidget* tc
 	{
 		return;
 	}
-	const QPoint tcwInViewport = tcw->mapTo(viewport, QPoint(0, 0));
 	const int scaledW = m_portraitScaled.width();
+	const int scaledH = m_portraitScaled.height();
 	// Same anchoring as the UTAU piano roll: top-right of the track roll
-	// with a 100 px margin on the right.
-	const int x = (viewport->width() - scaledW - 100) - tcwInViewport.x();
-	const int y = -tcwInViewport.y();
-	if (y + m_portraitScaled.height() <= 0 || y >= tcw->height())
-	{
-		return;
-	}
-	if (x + scaledW <= 0 || x >= tcw->width())
-	{
-		return;
-	}
+	// with a 100 px margin on the right. Drawn as a translucent overlay
+	// above the clips so the full character stays visible.
+	const int x = std::max(0, viewW - scaledW - 100);
+	const int y = 0;
 	p.save();
 	p.setOpacity(m_portraitOpacity);
 	p.drawPixmap(x, y, m_portraitScaled);

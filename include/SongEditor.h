@@ -106,15 +106,16 @@ public slots:
 	// Voicebank portrait overlay on the track roll (Song Editor).
 	void setPortraitTrack(InstrumentTrack* track);
 	InstrumentTrack* portraitTrack() const { return m_portraitTrack; }
-	void drawTrackRollPortrait(QPainter& p, const TrackContentWidget* tcw) const;
-	void repaintPortraitRows();
+	void paintTrackRollPortrait(QPainter& p) const;
 	void refreshPortraitSource();
 	void invalidatePortrait();
+	void updatePortraitOverlayGeometry();
 
 protected:
 	void mousePressEvent(QMouseEvent * me) override;
 	void mouseMoveEvent(QMouseEvent * me) override;
 	void mouseReleaseEvent(QMouseEvent * me) override;
+	bool eventFilter(QObject* watched, QEvent* event) override;
 
 private slots:
 	void setMasterVolume( int new_val );
@@ -147,8 +148,9 @@ private:
 
 	Song * m_song;
 
-	// Voicebank portrait overlay state (drawn behind clips in each
-	// TrackContentWidget row).
+	// Voicebank portrait overlay state (translucent widget above the
+	// track-roll viewport so the full character stays visible over clips).
+	QWidget* m_portraitOverlay = nullptr;
 	QPointer<InstrumentTrack> m_portraitTrack;
 	QMetaObject::Connection m_portraitTrackConn;
 	QMetaObject::Connection m_portraitInstrumentConn;
