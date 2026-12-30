@@ -448,6 +448,11 @@ void SongEditor::setPortraitTrack(InstrumentTrack* track)
 	{
 		m_portraitTrackConn = connect(track, &InstrumentTrack::instrumentChanged,
 				this, &SongEditor::refreshPortraitSource);
+		connect(track, &QObject::destroyed, this, [this]() {
+			m_portraitTrack = nullptr;
+			m_portraitTrackConn = QMetaObject::Connection();
+			refreshPortraitSource();
+		});
 	}
 	refreshPortraitSource();
 }
@@ -1487,10 +1492,9 @@ void SongEditorWindow::rebuildPortraitChoices()
 	m_portraitCombo->setCurrentIndex(select);
 	m_portraitCombo->setEnabled(!m_portraitChoices.isEmpty());
 	InstrumentTrack* chosen = select > 0 ? m_portraitChoices.at(select - 1) : nullptr;
-	if (chosen != current)
-	{
-		m_editor->setPortraitTrack(chosen);
-	}
+	// Always re-sync, including Off/null: after a project switch the old
+	// track pointer is gone, so refresh must clear any cached portrait.
+	m_editor->setPortraitTrack(chosen);
 }
 
 
