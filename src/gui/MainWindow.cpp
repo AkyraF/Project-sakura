@@ -362,6 +362,12 @@ void MainWindow::finalize()
 		this, SLOT(showSettingsDialog()));
 
 	connect(edit_menu, SIGNAL(aboutToShow()), this, SLOT(updateUndoRedoButtons()));
+	// Only grey out while the menu is open; keep the shortcuts armed when it
+	// closes so Ctrl+Z works after edits made following a menu check.
+	connect(edit_menu, &QMenu::aboutToHide, this, [this]() {
+		m_undoAction->setEnabled(true);
+		m_redoAction->setEnabled(true);
+	});
 
 	m_viewMenu = new QMenu( this );
 	menuBar()->addMenu( m_viewMenu )->setText( tr( "&View" ) );
