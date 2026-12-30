@@ -693,6 +693,10 @@ void TrackContentWidget::paintGL()
 			phase += m_background.width();
 		}
 		p.drawTiledPixmap(rect(), m_background, QPoint(static_cast<int>(phase), 0));
+		if (const auto* songEditor = dynamic_cast<const SongEditor*>(tcv))
+		{
+			songEditor->drawTrackRollPortrait(p, this);
+		}
 	}
 }
 

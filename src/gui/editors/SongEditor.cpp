@@ -27,10 +27,16 @@
 #include <cmath>
 
 #include <QAction>
+#include <QComboBox>
+#include <QHash>
+#include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMdiArea>
+#include <QPainter>
+#include <QPixmap>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QTimeLine>
 #include <QTimer>
@@ -46,6 +52,8 @@
 #include "DeprecationHelper.h"
 #include "embed.h"
 #include "GuiApplication.h"
+#include "Instrument.h"
+#include "InstrumentTrack.h"
 #include "LcdSpinBox.h"
 #include "MainWindow.h"
 #include "MeterDialog.h"
@@ -274,6 +282,10 @@ SongEditor::SongEditor( Song * song ) :
 			this, SLOT(updateScrollBar(int)));
 	connect(m_leftRightScroll, SIGNAL(valueChanged(int)),this, SLOT(updateRubberband()));
 	connect(contentWidget()->verticalScrollBar(), SIGNAL(valueChanged(int)),this, SLOT(updateRubberband()));
+	// The portrait background is anchored to the track-roll viewport, so rows
+	// have to repaint when they scroll vertically under it.
+	connect(contentWidget()->verticalScrollBar(), &QScrollBar::valueChanged,
+			this, [this]() { repaintPortraitRows(); });
 	connect(m_timeLine, SIGNAL(selectionFinished()), this, SLOT(stopSelectRegion()));
 
 
@@ -311,6 +323,169 @@ SongEditor::~SongEditor()
 {
 	ConfigManager::inst()->setValue("ui", "songeditorzoom", QString::number(m_zoomingModel->value()));
 	ConfigManager::inst()->setValue("ui", "songeditorsnap", QString::number(m_snappingModel->value()));
+}
+
+
+void SongEditor::repaintPortraitRows()
+{
+	if (m_portraitSource.isNull())
+	{
+		return;
+	}
+	for (TrackView* tv : trackViews())
+	{
+		if (tv != nullptr && tv->getTrackContentWidget() != nullptr)
+		{
+			tv->getTrackContentWidget()->update();
+		}
+	}
+}
+
+
+void SongEditor::invalidatePortrait()
+{
+	m_portraitScaled = QPixmap();
+	m_portraitScaledTargetH = -1;
+	repaintPortraitRows();
+}
+
+
+void SongEditor::refreshPortraitSource()
+{
+	if (m_portraitInstrumentConn)
+	{
+		disconnect(m_portraitInstrumentConn);
+		m_portraitInstrumentConn = QMetaObject::Connection();
+	}
+	m_portraitSource = QPixmap();
+	m_portraitOpacity = 0.0;
+	m_portraitTargetHeight = 0;
+	if (m_portraitTrack == nullptr)
+	{
+		invalidatePortrait();
+		return;
+	}
+	Instrument* instrument = m_portraitTrack->instrument();
+	if (instrument == nullptr)
+	{
+		invalidatePortrait();
+		return;
+	}
+	// Re-fetch the pixmap when the instrument/bank changes (loadBank emits
+	// dataChanged) so the overlay follows voicebank switches live.
+	m_portraitInstrumentConn = connect(instrument, &Model::dataChanged, this, [this]() {
+		if (m_portraitTrack == nullptr)
+		{
+			return;
+		}
+		Instrument* inst = m_portraitTrack->instrument();
+		if (inst == nullptr)
+		{
+			return;
+		}
+		QPixmap pm = inst->instrumentPortraitTall();
+		if (pm.isNull())
+		{
+			pm = inst->instrumentPortrait();
+		}
+		if (pm.cacheKey() != m_portraitSource.cacheKey())
+		{
+			refreshPortraitSource();
+			invalidatePortrait();
+		}
+	});
+	QPixmap pm = instrument->instrumentPortraitTall();
+	if (pm.isNull())
+	{
+		pm = instrument->instrumentPortrait();
+	}
+	if (!pm.isNull())
+	{
+		m_portraitSource = pm;
+		m_portraitOpacity = std::clamp(instrument->instrumentPortraitOpacity(), 0.0, 1.0);
+		m_portraitTargetHeight = instrument->instrumentPortraitHeight();
+	}
+	invalidatePortrait();
+}
+
+
+void SongEditor::setPortraitTrack(InstrumentTrack* track)
+{
+	if (m_portraitTrack == track)
+	{
+		refreshPortraitSource();
+		return;
+	}
+	if (m_portraitTrackConn)
+	{
+		disconnect(m_portraitTrackConn);
+		m_portraitTrackConn = QMetaObject::Connection();
+	}
+	m_portraitTrack = track;
+	if (track != nullptr)
+	{
+		m_portraitTrackConn = connect(track, &InstrumentTrack::instrumentChanged,
+				this, &SongEditor::refreshPortraitSource);
+	}
+	refreshPortraitSource();
+}
+
+
+void SongEditor::drawTrackRollPortrait(QPainter& p, const TrackContentWidget* tcw) const
+{
+	if (m_portraitSource.isNull() || m_portraitOpacity <= 0.0 || tcw == nullptr)
+	{
+		return;
+	}
+	QWidget* viewport = contentWidget()->viewport();
+	if (viewport == nullptr)
+	{
+		return;
+	}
+	const int viewH = viewport->height();
+	if (viewH <= 4)
+	{
+		return;
+	}
+	int targetH = m_portraitTargetHeight > 0
+			? m_portraitTargetHeight
+			: std::min(m_portraitSource.height(), 800);
+	targetH = std::min(targetH, viewH);
+	if (targetH <= 0)
+	{
+		return;
+	}
+	if (m_portraitScaled.isNull() || m_portraitScaledTargetH != targetH)
+	{
+		const int targetW = std::max(1, static_cast<int>(std::lround(
+				static_cast<double>(m_portraitSource.width()) * targetH /
+				std::max(1, m_portraitSource.height()))));
+		m_portraitScaled = m_portraitSource.scaled(targetW, targetH,
+				Qt::KeepAspectRatio, Qt::SmoothTransformation);
+		m_portraitScaledTargetH = targetH;
+	}
+	if (m_portraitScaled.isNull())
+	{
+		return;
+	}
+	const QPoint tcwInViewport = tcw->mapTo(viewport, QPoint(0, 0));
+	const int scaledW = m_portraitScaled.width();
+	// Same anchoring as the UTAU piano roll: top-right of the track roll
+	// with a 100 px margin on the right.
+	const int x = (viewport->width() - scaledW - 100) - tcwInViewport.x();
+	const int y = -tcwInViewport.y();
+	if (y + m_portraitScaled.height() <= 0 || y >= tcw->height())
+	{
+		return;
+	}
+	if (x + scaledW <= 0 || x >= tcw->width())
+	{
+		return;
+	}
+	p.save();
+	p.setOpacity(m_portraitOpacity);
+	p.drawPixmap(x, y, m_portraitScaled);
+	p.restore();
 }
 
 
@@ -1158,6 +1333,34 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	snapToolBar->addSeparator();
 	snapToolBar->addWidget( m_snapSizeLabel );
 
+	DropToolBar *portraitToolBar = addDropToolBarToTop(tr("Portrait overlay"));
+	m_portraitCombo = new QComboBox(m_toolBar);
+	m_portraitCombo->setFixedWidth(150);
+	m_portraitCombo->setFocusPolicy(Qt::NoFocus);
+	m_portraitCombo->setToolTip(tr("Show a voicebank portrait on the track roll. "
+			"Pick an instrument track with a voicebank portrait, or Off."));
+	portraitToolBar->addWidget(m_portraitCombo);
+	connect(m_portraitCombo, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+		InstrumentTrack* chosen = (index > 0 && index - 1 < m_portraitChoices.size())
+				? m_portraitChoices.at(index - 1) : nullptr;
+		if (m_editor != nullptr)
+		{
+			m_editor->setPortraitTrack(chosen);
+		}
+		ConfigManager::inst()->setValue("ui", "songeditorportrait",
+				chosen != nullptr ? chosen->name() : QString());
+	});
+	rebuildPortraitChoices();
+	connect(song, &Song::projectLoaded, this, [this]() {
+		QTimer::singleShot(0, this, &SongEditorWindow::rebuildPortraitChoices);
+	});
+	connect(song, &TrackContainer::trackAdded, this, [this](Track*) {
+		QTimer::singleShot(0, this, &SongEditorWindow::rebuildPortraitChoices);
+	});
+	connect(song, &TrackContainer::trackRemoved, this, [this]() {
+		QTimer::singleShot(0, this, &SongEditorWindow::rebuildPortraitChoices);
+	});
+
 	connect(song, SIGNAL(projectLoaded()), this, SLOT(adjustUiAfterProjectLoad()));
 	connect(this, SIGNAL(resized()), m_editor, SLOT(updatePositionLine()));
 }
@@ -1166,6 +1369,85 @@ QSize SongEditorWindow::sizeHint() const
 {
 	return {900, 300};
 }
+
+void SongEditorWindow::rebuildPortraitChoices()
+{
+	if (m_portraitCombo == nullptr || m_editor == nullptr)
+	{
+		return;
+	}
+	InstrumentTrack* current = m_editor->portraitTrack();
+	const QString wantedName = ConfigManager::inst()->value("ui", "songeditorportrait");
+	const QSignalBlocker blocker(m_portraitCombo);
+	m_portraitCombo->clear();
+	m_portraitChoices.clear();
+	m_portraitCombo->addItem(tr("Portrait: Off"));
+	QHash<QString, int> nameCounts;
+	if (TrackContainer* tc = m_editor->model())
+	{
+		for (Track* track : tc->tracks())
+		{
+			auto* it = dynamic_cast<InstrumentTrack*>(track);
+			if (it == nullptr || it->instrument() == nullptr)
+			{
+				continue;
+			}
+			connect(it, &InstrumentTrack::instrumentChanged, this,
+					&SongEditorWindow::rebuildPortraitChoices, Qt::UniqueConnection);
+			connect(it, &Track::nameChanged, this,
+					&SongEditorWindow::rebuildPortraitChoices, Qt::UniqueConnection);
+			Instrument* inst = it->instrument();
+			connect(inst, &Model::dataChanged, this,
+					&SongEditorWindow::rebuildPortraitChoices, Qt::UniqueConnection);
+			QPixmap pm = inst->instrumentPortraitTall();
+			if (pm.isNull())
+			{
+				pm = inst->instrumentPortrait();
+			}
+			if (pm.isNull())
+			{
+				continue;
+			}
+			QString label = it->name();
+			const int count = ++nameCounts[label];
+			if (count > 1)
+			{
+				label += QStringLiteral(" (%1)").arg(count);
+			}
+			QIcon icon(pm.scaled(22, 22, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+			m_portraitCombo->addItem(icon, label);
+			m_portraitChoices.push_back(it);
+		}
+	}
+	int select = 0;
+	if (current != nullptr)
+	{
+		const int idx = m_portraitChoices.indexOf(current);
+		if (idx >= 0)
+		{
+			select = idx + 1;
+		}
+	}
+	else if (!wantedName.isEmpty())
+	{
+		for (int i = 0; i < m_portraitChoices.size(); ++i)
+		{
+			if (m_portraitChoices.at(i) != nullptr && m_portraitChoices.at(i)->name() == wantedName)
+			{
+				select = i + 1;
+				break;
+			}
+		}
+	}
+	m_portraitCombo->setCurrentIndex(select);
+	m_portraitCombo->setEnabled(!m_portraitChoices.isEmpty());
+	InstrumentTrack* chosen = select > 0 ? m_portraitChoices.at(select - 1) : nullptr;
+	if (chosen != current)
+	{
+		m_editor->setPortraitTrack(chosen);
+	}
+}
+
 
 void SongEditorWindow::updateSnapLabel(){
 	if (m_setProportionalSnapAction->isChecked())

@@ -26,11 +26,17 @@
 #ifndef LMMS_GUI_SONG_EDITOR_H
 #define LMMS_GUI_SONG_EDITOR_H
 
+#include <QPointer>
+#include <QPixmap>
+
 #include "Editor.h"
 #include "FramePacing.h"
+#include "InstrumentTrack.h"
 #include "TrackContainerView.h"
 
+class QComboBox;
 class QLabel;
+class QPainter;
 class QScrollBar;
 
 namespace lmms
@@ -52,6 +58,7 @@ class MeterDialog;
 class PositionLine;
 class TextFloat;
 class TimeLineWidget;
+class TrackContentWidget;
 
 
 class SongEditor : public TrackContainerView
@@ -96,6 +103,14 @@ public slots:
 	void setContinuousScrollFracPx(int px);
 	void selectAllClips( bool select );
 
+	// Voicebank portrait overlay on the track roll (Song Editor).
+	void setPortraitTrack(InstrumentTrack* track);
+	InstrumentTrack* portraitTrack() const { return m_portraitTrack; }
+	void drawTrackRollPortrait(QPainter& p, const TrackContentWidget* tcw) const;
+	void repaintPortraitRows();
+	void refreshPortraitSource();
+	void invalidatePortrait();
+
 protected:
 	void mousePressEvent(QMouseEvent * me) override;
 	void mouseMoveEvent(QMouseEvent * me) override;
@@ -131,6 +146,17 @@ private:
 	int indexOfTrackView(const TrackView* tv);
 
 	Song * m_song;
+
+	// Voicebank portrait overlay state (drawn behind clips in each
+	// TrackContentWidget row).
+	QPointer<InstrumentTrack> m_portraitTrack;
+	QMetaObject::Connection m_portraitTrackConn;
+	QMetaObject::Connection m_portraitInstrumentConn;
+	QPixmap m_portraitSource;
+	mutable QPixmap m_portraitScaled;
+	mutable int m_portraitScaledTargetH = -1;
+	double m_portraitOpacity = 0.0;
+	int m_portraitTargetHeight = 0;
 
 	QScrollBar * m_leftRightScroll;
 
@@ -235,6 +261,10 @@ private:
 
 	QAction* m_insertBarAction;
 	QAction* m_removeBarAction;
+
+	QComboBox* m_portraitCombo = nullptr;
+	QVector<InstrumentTrack*> m_portraitChoices;
+	void rebuildPortraitChoices();
 };
 
 } // namespace gui

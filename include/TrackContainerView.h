@@ -87,6 +87,11 @@ public:
 		return m_scrollArea;
 	}
 
+	QScrollArea * contentWidget() const
+	{
+		return m_scrollArea;
+	}
+
 	inline const TimePos & currentPosition() const
 	{
 		return m_currentPosition;
