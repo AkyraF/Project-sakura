@@ -65,6 +65,13 @@ Track::Track( Type type, TrackContainer * tc ) :
 	m_soloModel( false, this, tr( "Solo" ) ), /*!< For controlling track soloing */
 	m_clips()        /*!< The clips (segments) */
 {	
+	// Mute/solo are playback/audition toggles, not document edits: keeping
+	// them out of the undo journal stops Ctrl+Z from burning through track
+	// on/off clicks (solo also flips many tracks at once) instead of real
+	// note/clip edits. Their state is still saved with the project.
+	m_mutedModel.setJournalling( false );
+	m_soloModel.setJournalling( false );
+
 	m_trackContainer->addTrack( this );
 	m_height = -1;
 }
