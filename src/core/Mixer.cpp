@@ -74,6 +74,10 @@ MixerChannel::MixerChannel( int idx, Model * _parent ) :
 	m_dependenciesMet(0),
 	m_channelIndex(idx)
 {
+	// Mute/solo are audition toggles, not document edits: keep them out
+	// of undo history (their state is still saved with the project).
+	m_muteModel.setJournalling( false );
+	m_soloModel.setJournalling( false );
 	m_buffer.allocateInterleavedBuffer();
 }
 
