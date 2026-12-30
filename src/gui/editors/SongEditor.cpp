@@ -498,10 +498,12 @@ void SongEditor::paintTrackRollPortrait(QPainter& p) const
 	{
 		return;
 	}
+	// Sit the portrait two default track rows below the top of the roll.
+	const int y = DEFAULT_TRACK_HEIGHT * 2;
 	int targetH = m_portraitTargetHeight > 0
 			? m_portraitTargetHeight
 			: std::min(m_portraitSource.height(), 800);
-	targetH = std::min(targetH, viewH);
+	targetH = std::min(targetH, std::max(1, viewH - y));
 	if (targetH <= 0)
 	{
 		return;
@@ -525,7 +527,6 @@ void SongEditor::paintTrackRollPortrait(QPainter& p) const
 	// with a 100 px margin on the right. Drawn as a translucent overlay
 	// above the clips so the full character stays visible.
 	const int x = std::max(0, viewW - scaledW - 100);
-	const int y = 0;
 	p.save();
 	p.setOpacity(m_portraitOpacity);
 	p.drawPixmap(x, y, m_portraitScaled);
