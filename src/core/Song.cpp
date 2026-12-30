@@ -983,6 +983,8 @@ void Song::createNewProject()
 	Engine::projectJournal()->setJournalling( true );
 
 	QCoreApplication::sendPostedEvents();
+	// New project: no undo checkpoints from creation/initialisation.
+	Engine::projectJournal()->clearJournal();
 
 	setModified(false);
 	m_loadOnLaunch = false;
@@ -1064,6 +1066,9 @@ void Song::loadProject( const QString & fileName )
 	m_oldFileName = m_fileName;
 
 	clearProject();
+	// clearProject() re-enables journalling for interactive use; keep it off
+	// for the rest of the restore so loading itself cannot create undo steps.
+	Engine::projectJournal()->setJournalling( false );
 
 	clearErrors();
 
@@ -1184,6 +1189,9 @@ void Song::loadProject( const QString & fileName )
 	Engine::projectJournal()->setJournalling( true );
 
 	emit projectLoaded();
+	// A freshly loaded project starts with a clean undo/redo history.
+	// Discard any checkpoints queued while restoring or initialising views.
+	Engine::projectJournal()->clearJournal();
 
 	if( isCancelled() )
 	{
