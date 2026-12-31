@@ -3043,7 +3043,7 @@ double UtauInstrument::songPosMs() const
 		{
 			const int tpq = song->getPlayPos().ticksPerBeat(song->getTimeSigModel());
 			const TempoMap map = tempoMapForSnapshot(tpq > 0 ? tpq : 48);
-			ms += map.tickToMs(clip->startPosition().getTicks());
+			ms += map.tickToMs(clip->startPosition().getTicks() + clip->startTimeOffset().getTicks());
 		}
 	}
 	return ms;
@@ -3155,7 +3155,7 @@ void UtauInstrument::refreshSnapshot()
 			continue;
 		if (clip->isMuted() && !clipPreview)
 			continue;
-		const int base = clip->startPosition().getTicks();
+		const int base = clip->startPosition().getTicks() + clip->startTimeOffset().getTicks();
 		for (Note* n : clip->notes())
 		{
 			flat.push_back({n, base + n->pos().getTicks(), base + n->endPos().getTicks()});
